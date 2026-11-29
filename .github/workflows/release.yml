@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA of a commit on main to verify and recover
+        required: true
+        type: string
+
+concurrency:
+  group: main-release
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      # Keep the current workflow's scripts separate from the source being
+      # recovered, so an older commit uses the current recovery logic.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          path: workflow
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.commit || github.sha }}
+          fetch-depth: 0
+          path: source
+      - name: Verify recovery target
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        working-directory: source
+        env:
+          TARGET: ${{ inputs.commit }}
+        run: |
+          if [[ ! "$TARGET" =~ ^[0-9a-fA-F]{40}$ ]]; then echo 'Specify a full commit SHA' >&2; exit 1; fi
+          if [ "$(git rev-parse HEAD)" != "${TARGET,,}" ]; then echo 'Target is not a commit' >&2; exit 1; fi
+          git fetch origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD || { echo 'Target is not on main' >&2; exit 1; }
+      - uses: ./workflow/.github/actions/check
+        with:
+          directory: source
+      - name: Check release state
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECOVERY: ${{ github.event_name == 'workflow_dispatch' }}
+        run: python workflow/.github/scripts/release.py check
+      - name: Build
+        if: steps.release.outputs.needed == 'true'
+        working-directory: source
+        run: cargo build --release --locked
+      - name: Sign
+        if: steps.release.outputs.needed == 'true'
+        shell: pwsh
+        working-directory: source
+        env:
+          CODESIGN_PFX: ${{ secrets.CODESIGN_PFX }}
+          CODESIGN_PASSWORD: ${{ secrets.CODESIGN_PASSWORD }}
+        run: |
+          if (-not $env:CODESIGN_PFX) { throw 'CODESIGN_PFX is not set' }
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          try {
+            & $signtool.FullName sign /f $pfx /p $env:CODESIGN_PASSWORD /fd sha256 `
+              /tr http://timestamp.digicert.com /td sha256 /d 'Mind PKM' target/release/mind-pkm.exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed ($LASTEXITCODE)" }
+          } finally { Remove-Item $pfx }
+          $sig = Get-AuthenticodeSignature target/release/mind-pkm.exe
+          if (-not $sig.SignerCertificate) { throw 'the exe has no signature' }
+          Write-Output "Signed by $($sig.SignerCertificate.Subject) ($($sig.SignerCertificate.Thumbprint))"
+      - uses: actions/upload-artifact@v7
+        if: steps.release.outputs.needed == 'true'
+        with:
+          name: mind-pkm-windows-x64
+          path: source/target/release/mind-pkm.exe
+          retention-days: 3
+          if-no-files-found: error
+      - name: Publish or recover release
+        if: steps.release.outputs.needed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECOVERY: ${{ github.event_name == 'workflow_dispatch' }}
+        run: python workflow/.github/scripts/release.py publish

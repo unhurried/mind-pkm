@@ -272,9 +272,13 @@ openspec validate --all --strict      # also run by CI
 
 ### Release via GitHub Actions
 
-The `Build` workflow (`.github/workflows/build.yml`) runs the checks and tests on Windows on every push/PR and uploads the exe as a build artifact. A push to `main` (e.g. merging a pull request) additionally creates a GitHub release with the exe and `codesign.cer` attached: it tags the commit `v<version>`, with the version from `Cargo.toml`, and generates the release notes from the merged pull requests. If that tag already exists, no release is made, so to release, bump `version` in `Cargo.toml` (and `Cargo.lock`, e.g. with `cargo check`) in the pull request.
+The `Build` workflow checks non-draft pull requests on Windows. It validates OpenSpec, formatting, Clippy, and tests; it does not build or sign a release executable. A newer update cancels the previous run for the same pull request.
 
-The workflow signs the exe (with `signtool`, SHA-256, timestamped) using two repository secrets: `CODESIGN_PFX`, the base64-encoded PKCS#12 file with the certificate and its private key, and `CODESIGN_PASSWORD`, its password. Without them the exe is left unsigned (a warning), except for a release, which then fails. `tools/make_codesign_cert.sh <out-dir>` creates a new certificate: it writes the PFX, its base64 form and the password to `<out-dir>` (keep these out of the repository) and the public certificate to `assets/codesign.cer`; update the thumbprint and expiry date above when you replace it.
+The `Release` workflow checks each push to `main` and queues runs instead of replacing pending runs. If the `v<version>` tag from `Cargo.toml` has no complete published release, it builds and signs the Windows executable, then creates or completes the release with `mind-pkm.exe` and `codesign.cer`. A complete release is left untouched. Bump `version` in `Cargo.toml` and `Cargo.lock` (e.g. with `cargo check`) to release a new version. Runs wait in queue order, which is not guaranteed to be push order; the queue holds up to 100 pending runs. A failed run does not stop later runs.
+
+To recover a failed or canceled release, run the `Release` workflow manually from `main`, providing the full SHA of the original commit on `main`. It reruns the checks and only modifies an incomplete release if its tag points to that commit. Existing assets are never overwritten; a conflicting tag causes a failure. A manually recovered release is not marked as the latest release. If a release is already published but missing an asset, the missing asset is added without replacing the existing ones.
+
+The workflow signs release executables (with `signtool`, SHA-256, timestamped) using the repository secrets `CODESIGN_PFX` (the base64-encoded PKCS#12 file with the certificate and private key) and `CODESIGN_PASSWORD`. A release fails without the signing key. `tools/make_codesign_cert.sh <out-dir>` creates a new certificate: it writes the PFX, its base64 form and the password to `<out-dir>` (keep these out of the repository) and the public certificate to `assets/codesign.cer`; update the thumbprint and expiry date above when you replace it.
 
 ## License
 

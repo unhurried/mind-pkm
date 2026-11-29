@@ -1,0 +1,52 @@
+name: Check
+description: Validate specifications and Rust code
+inputs:
+  directory:
+    description: Directory containing the source to check
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Test release state handling
+      shell: bash
+      run: python "$GITHUB_ACTION_PATH/../../scripts/test_release.py"
+    - name: Read toolchain
+      id: toolchain
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: |
+        channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+        if [ -z "$channel" ]; then echo 'no channel in rust-toolchain.toml' >&2; exit 1; fi
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ steps.toolchain.outputs.channel }}
+        components: clippy, rustfmt
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: lindera-cache
+        workspaces: ${{ inputs.directory }}
+        cache-directories: ${{ inputs.directory }}/.cache/lindera
+    - uses: jdx/mise-action@v5
+      with:
+        working_directory: ${{ inputs.directory }}
+        install_args: node npm:@fission-ai/openspec
+        cache: false
+    - name: Validate specs
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        OPENSPEC_TELEMETRY: '0'
+      run: openspec validate --all --strict
+    - name: Check formatting
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: cargo fmt --check
+    - name: Lint
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: cargo clippy --all-targets --locked -- -D warnings
+    - name: Test
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: cargo test --locked
