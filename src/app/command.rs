@@ -140,15 +140,17 @@ impl App {
                 Task::none()
             }
             Command::Indent => {
+                let selected = doc.sorted_selection();
                 doc.indent_focus();
                 self.viewport.keep_parent_in_place = true;
-                self.warn_if_under_page(&[focus]);
+                self.warn_if_under_page(&selected);
                 Task::none()
             }
             Command::Outdent => {
+                let selected = doc.sorted_selection();
                 doc.outdent_focus();
                 self.viewport.keep_parent_in_place = true;
-                self.warn_if_under_page(&[focus]);
+                self.warn_if_under_page(&selected);
                 Task::none()
             }
             Command::ToggleFold => {
