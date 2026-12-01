@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Structural editing
-The application SHALL support: a new child node (Tab or Insert), a new sibling after the selected node (Enter), editing node text (Ctrl+E), deleting the selected nodes (Delete, see Delete (F11)), moving the selected nodes up or down among their siblings (Ctrl+Up / Ctrl+Down), and setting or removing a node's link (Ctrl+K). A new node SHALL ask for its text at once, in the node (see In-place text editing); cancelling, or leaving it empty, SHALL remove the node again and keep the map's unsaved state.
+The application SHALL support: a new child (Tab or Insert), a new sibling after the selected node (Enter), editing text (Ctrl+E), deleting selected nodes (Delete, see Delete (F11)), moving selected nodes among siblings (Ctrl+Up / Ctrl+Down), and setting or removing a link (Ctrl+K). A new node SHALL ask for its text at once, in the node (see In-place text editing); cancelling, or leaving it empty, SHALL remove the node again and keep the map's unsaved state.
 
 #### Scenario: Cancelling a new node
 - **WHEN** Tab is pressed on a saved map and Esc is pressed in the new node
