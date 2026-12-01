@@ -130,9 +130,9 @@ With several nodes selected, Open, Delete and Add to ToDo act on all of them (De
 | Ctrl+E | Edit node text, in the node itself (also for a new node and F2 / double-click on other nodes): Enter or a click elsewhere confirms, Esc cancels |
 | Delete / Ctrl+Delete | Delete the selected nodes and the files of pages and directories, with / without a confirmation (as F11) |
 | Space | Fold / unfold |
-| Ctrl+Up / Ctrl+Down | Move the node up / down among its siblings |
-| Ctrl+Right | Make the node the last child of the node above it (its previous sibling) |
-| Ctrl+Left | Make the node the next sibling of its parent (move it up a level) |
+| Ctrl+Up / Ctrl+Down | Move selected sibling blocks up / down among their siblings |
+| Ctrl+Right | Make each selected sibling block the last children of the preceding sibling |
+| Ctrl+Left | Make selected nodes siblings after their parents (move them up a level) |
 | Ctrl+X / Ctrl+C / Ctrl+V | Cut / copy / paste nodes (text from other applications is pasted one node per line) |
 | Ctrl+K | Set or remove a node's link |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
