@@ -23,7 +23,7 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 use tantivy::collector::TopDocs;
 use tantivy::directory::MmapDirectory;
-use tantivy::query::{BooleanQuery, BoostQuery, Occur, PhraseQuery, Query, TermQuery};
+use tantivy::query::{BooleanQuery, BoostQuery, ConstScoreQuery, Occur, PhraseQuery, Query, TermQuery};
 use tantivy::schema::{FAST, Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions, Value};
 use tantivy::snippet::SnippetGenerator;
 use tantivy::{DocAddress, Index, IndexReader, Order, ReloadPolicy, TantivyDocument, Term, doc};
@@ -44,7 +44,7 @@ const UPDATE_LOCK_NAME: &str = "update.lock";
 const PREVIEW_CHARS: usize = 50 * 1024;
 const SNIPPET_CHARS: usize = 160;
 pub const DEFAULT_MAX_RESULTS: usize = 100;
-// A file whose name matches ranks above one that merely mentions the keyword.
+// Give file-name matches more weight when sorting by relevance.
 const FILENAME_BOOST: f32 = 2.0;
 const CONTENT_BOOST: f32 = 1.0;
 const WRITER_MEMORY: usize = 50_000_000;
@@ -421,23 +421,33 @@ fn field_query(field: Field, keyword: &str, split_words: bool, boost: f32) -> Op
     Some(Box::new(BoostQuery::new(q, boost)))
 }
 
-/// Every keyword must match (AND); a keyword matches in either the file name
-/// or the content (OR, the name boosted). Keywords are literal text, never
-/// query syntax.
-fn keyword_query(f: &Fields, keywords: &[&str]) -> Option<BooleanQuery> {
+/// Build the search query and the filter for pages with every searchable
+/// keyword in their file name.
+fn keyword_queries(f: &Fields, keywords: &[&str]) -> Option<(BooleanQuery, Option<BooleanQuery>)> {
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+    let mut filename_clauses = Vec::new();
     for k in keywords {
-        let per_field: Vec<(Occur, Box<dyn Query>)> =
-            [field_query(f.filename, k, true, FILENAME_BOOST), field_query(f.content, k, false, CONTENT_BOOST)]
-                .into_iter()
-                .flatten()
-                .map(|q| (Occur::Should, q))
-                .collect();
-        if !per_field.is_empty() {
-            clauses.push((Occur::Must, Box::new(BooleanQuery::new(per_field))));
+        let filename = field_query(f.filename, k, true, FILENAME_BOOST);
+        let content = field_query(f.content, k, false, CONTENT_BOOST);
+        if filename.is_none() && content.is_none() {
+            continue;
         }
+        filename_clauses.push(filename.as_ref().map(|q| q.box_clone()));
+        let per_field = [filename, content].into_iter().flatten().collect();
+        clauses.push((Occur::Must, Box::new(BooleanQuery::union(per_field))));
     }
-    (!clauses.is_empty()).then(|| BooleanQuery::new(clauses))
+    if clauses.is_empty() {
+        return None;
+    }
+    let preferred = filename_clauses.into_iter().collect::<Option<Vec<_>>>().map(|mut queries| {
+        queries.push(Box::new(kind_query(f, "page")));
+        BooleanQuery::intersection(queries)
+    });
+    Some((BooleanQuery::new(clauses), preferred))
+}
+
+fn kind_query(f: &Fields, kind: &str) -> TermQuery {
+    TermQuery::new(Term::from_field_text(f.kind, kind), IndexRecordOption::Basic)
 }
 
 fn open_reader(index: &Index) -> Result<IndexReader, String> {
@@ -445,9 +455,10 @@ fn open_reader(index: &Index) -> Result<IndexReader, String> {
 }
 
 /// Files matching every whitespace-separated keyword (a full-width space
-/// separates keywords too) in content or file name, restricted to `scope` and
-/// ordered by `sort`. Empty when the index doesn't exist yet or no keyword
-/// tokenizes to anything.
+/// separates keywords too) in content or file name, restricted to `scope`.
+/// Pages matching every keyword in their file name come first, with `sort`
+/// applied within each group. Empty when the index doesn't exist yet or no
+/// keyword tokenizes to anything.
 pub fn search(
     doc_dir: &Path,
     query_text: &str,
@@ -485,27 +496,42 @@ fn search_in(
     let index = Index::open_in_dir(&dir).map_err(|e| e.to_string())?;
     register_tokenizers(&index);
     let f = fields_of(&index)?;
-    let Some(kq) = keyword_query(&f, &keywords) else { return Ok(Vec::new()) };
+    let Some((kq, preferred)) = keyword_queries(&f, &keywords) else { return Ok(Vec::new()) };
     let query: Box<dyn Query> = match scope.kind() {
         None => Box::new(kq.clone()),
-        Some(kind) => {
-            let filter = TermQuery::new(Term::from_field_text(f.kind, kind), IndexRecordOption::Basic);
-            Box::new(BooleanQuery::new(vec![
-                (Occur::Must, Box::new(kq.clone()) as Box<dyn Query>),
-                (Occur::Must, Box::new(BoostQuery::new(Box::new(filter), 0.0))),
-            ]))
-        }
+        Some(kind) => Box::new(BooleanQuery::intersection(vec![
+            Box::new(kq.clone()),
+            Box::new(ConstScoreQuery::new(Box::new(kind_query(&f, kind)), 0.0)),
+        ])),
     };
 
     let searcher = open_reader(&index)?.searcher();
-    let limit = TopDocs::with_limit(max_results.max(1));
-    let addresses = match sort {
-        SearchSort::Modified => {
-            searcher.search(&*query, &limit.order_by_fast_field::<i64>(MODIFIED_FIELD, Order::Desc)).map(addresses)
+    let collect = |query: &dyn Query, count| {
+        let limit = TopDocs::with_limit(count);
+        match sort {
+            SearchSort::Modified => {
+                searcher.search(query, &limit.order_by_fast_field::<i64>(MODIFIED_FIELD, Order::Desc)).map(addresses)
+            }
+            SearchSort::Relevance => searcher.search(query, &limit.order_by_score()).map(addresses),
         }
-        SearchSort::Relevance => searcher.search(&*query, &limit.order_by_score()).map(addresses),
-    }
-    .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+    };
+    let max_results = max_results.max(1);
+    let addresses = if let Some(preferred) = preferred.filter(|_| scope != SearchScope::Assets) {
+        let preferred = ConstScoreQuery::new(Box::new(preferred), 0.0);
+        let first = BooleanQuery::intersection(vec![query.box_clone(), Box::new(preferred.clone())]);
+        let mut ranked = collect(&first, max_results)?;
+        // Collect each group before truncation so newer or higher-scoring
+        // body matches cannot push a file-name match outside the limit.
+        let remaining = max_results - ranked.len();
+        if remaining > 0 {
+            let others = BooleanQuery::new(vec![(Occur::Must, query), (Occur::MustNot, Box::new(preferred))]);
+            ranked.extend(collect(&others, remaining)?);
+        }
+        ranked
+    } else {
+        collect(&*query, max_results)?
+    };
 
     let mut generator = SnippetGenerator::create(&searcher, &kq, f.content).map_err(|e| e.to_string())?;
     generator.set_max_num_chars(SNIPPET_CHARS);
@@ -849,6 +875,58 @@ mod tests {
         update_index_in(config, d).unwrap();
         let hits = search_in(config, d, "shared", SearchSort::Modified, SearchScope::All, 10).unwrap();
         assert_eq!(hits.iter().map(|h| h.relative_path.as_str()).collect::<Vec<_>>(), vec!["new.md", "old.md"]);
+    }
+
+    #[test]
+    fn prioritizes_pages_with_every_keyword_in_the_filename_before_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (d, config) = (&tmp.path().join("docs"), &tmp.path().join("config/mind-pkm"));
+        let fixtures = [
+            ("Guide to the Airport.md", "travel information"),
+            ("Airport Field Guide.md", "travel information"),
+            ("Airport.md", "guide guide guide"),
+            ("Notes.md", "airport guide"),
+            ("Trip.assets/Airport Guide.md", "airport guide"),
+            ("Trip.assets/Notes.txt", "airport guide"),
+        ];
+        for (i, (rel, content)) in fixtures.into_iter().enumerate() {
+            let file = write(d, rel, content);
+            let modified = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + i as u64);
+            fs::File::options().write(true).open(file).unwrap().set_modified(modified).unwrap();
+        }
+        update_index_in(config, d).unwrap();
+
+        let query = "ＡＩＲＰＯＲＴ　guide";
+        let prioritized = ["Airport Field Guide.md", "Guide to the Airport.md"];
+        for sort in [SearchSort::Modified, SearchSort::Relevance] {
+            for scope in [SearchScope::Pages, SearchScope::All] {
+                let hits = search_in(config, d, query, sort, scope, DEFAULT_MAX_RESULTS).unwrap();
+                assert_eq!(hits.len(), if scope == SearchScope::Pages { 4 } else { 6 });
+                assert_eq!(paths(&hits[..2]), prioritized);
+                let limited = search_in(config, d, query, sort, scope, 1).unwrap();
+                assert_eq!(limited, hits[..1]);
+            }
+        }
+        let modified = |query, scope| {
+            search_in(config, d, query, SearchSort::Modified, scope, DEFAULT_MAX_RESULTS)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.relative_path)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            modified(query, SearchScope::All),
+            [
+                "Airport Field Guide.md",
+                "Guide to the Airport.md",
+                "Trip.assets/Notes.txt",
+                "Trip.assets/Airport Guide.md",
+                "Notes.md",
+                "Airport.md"
+            ]
+        );
+        assert_eq!(modified(query, SearchScope::Assets), ["Trip.assets/Notes.txt", "Trip.assets/Airport Guide.md"]);
+        assert_eq!(modified("airport", SearchScope::All)[0], "Airport.md");
     }
 
     #[test]
