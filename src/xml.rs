@@ -2,9 +2,9 @@
 //! back without losing anything this application does not understand
 //! (styles, hooks, attributes, rich content, ...).
 //!
-//! The writer follows Freeplane's own serialization: no XML declaration,
-//! newlines/tabs inside attribute values and every non-ASCII character
-//! written as character references, empty elements self-closed.
+//! The writer follows Freeplane's serialization for BMP characters. BMP-external
+//! characters are written as UTF-8 so the output is valid XML and is readable
+//! by Freeplane versions that cannot decode supplementary character references.
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -197,7 +197,7 @@ fn parse_ref(name: &str) -> Option<Ref> {
 }
 
 /// Decodes raw XML text: predefined and character references are resolved
-/// (a UTF-16 surrogate pair written as two references, as Freeplane does for
+/// (a UTF-16 surrogate pair written as two references, as some Freeplane versions do for
 /// characters outside the BMP, becomes one character); any other entity
 /// reference is kept as an `EntityRef` node.
 fn unescape_nodes(raw: &str) -> Vec<XNode> {
@@ -280,13 +280,9 @@ fn escape_into(out: &mut String, s: &str, attr: bool) {
             '>' => out.push_str("&gt;"),
             '"' if attr => out.push_str("&quot;"),
             '\n' | '\r' | '\t' if attr => out.push_str(&format!("&#x{:x};", c as u32)),
-            // Freeplane's writer: every non-ASCII UTF-16 unit as a reference.
-            c if (c as u32) > 0x7e => {
-                let mut units = [0u16; 2];
-                for u in c.encode_utf16(&mut units) {
-                    out.push_str(&format!("&#x{:x};", u));
-                }
-            }
+            // Freeplane's older parser truncates references above U+FFFF, so
+            // write supplementary characters literally instead of as references.
+            c if (0x7f..=0xffff).contains(&(c as u32)) => out.push_str(&format!("&#x{:x};", c as u32)),
             c => out.push(c),
         }
     }
@@ -399,7 +395,7 @@ mod tests {
     #[test]
     fn escapes_like_freeplane() {
         assert_eq!(escape_attr("日本 \"x\"\n<&>\t"), "&#x65e5;&#x672c; &quot;x&quot;&#xa;&lt;&amp;&gt;&#x9;");
-        assert_eq!(escape_attr("😀"), "&#xd83d;&#xde00;");
+        assert_eq!(escape_attr("😀"), "😀");
     }
 
     #[test]

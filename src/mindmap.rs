@@ -746,6 +746,34 @@ mod tests {
     }
 
     #[test]
+    fn supplementary_characters_survive_file_save_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("emoji.mm");
+        let mut map = MindMap::new("Root 📒");
+        map.add_child(map.root(), "😀 日本");
+        map.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("Root 📒"));
+        assert!(!saved.contains("&#xd83d;"));
+        let loaded = MindMap::load(&path).unwrap();
+        assert_eq!(loaded.text(loaded.root()), "Root 📒");
+        assert_eq!(loaded.child_texts(loaded.root()), vec!["😀 日本"]);
+    }
+
+    #[test]
+    fn legacy_and_valid_supplementary_references_are_read_and_saved_as_utf8() {
+        for value in ["&#xd83d;&#xdcd2;", "&#55357;&#56530;", "&#x1f4d2;", "📒"] {
+            let input = format!("<map><node TEXT=\"{value}\"><richcontent>{value}</richcontent></node></map>");
+            let map = MindMap::parse(&input).unwrap();
+            assert_eq!(map.text(map.root()), "📒");
+            let saved = map.to_xml();
+            assert!(saved.contains("TEXT=\"📒\""));
+            assert!(saved.contains("<richcontent>📒</richcontent>"));
+            assert_eq!(MindMap::parse(&saved).unwrap().text(map.root()), "📒");
+        }
+    }
+
+    #[test]
     fn reads_node_content() {
         let map = MindMap::parse(SAMPLE).unwrap();
         let root = map.root();
