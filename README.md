@@ -63,6 +63,7 @@ The conventions are those of the add-on, unchanged:
 - `root > ToDo` holds the task list. Anything under a node named `archive` is hidden by the default filter. Dates are written `yy/MM/dd`.
 - The map grows to the right only: every child of the root is shown on the right of it (a node Freeplane placed on the left included), and nodes added, pasted or moved under the root get `POSITION` "right", so Freeplane shows them on the right too.
 - Links are written the way Freeplane writes them (relative to the map file), and anything in the map this application doesn't use itself - styles, attributes, rich text, hooks - is kept as it is when the map is saved.
+- Supplementary Unicode characters (such as emoji) are saved as UTF-8, so ordinary XML parsers can read them. Existing maps with Freeplane-style surrogate-pair character references can still be opened and are normalized on save. Some Freeplane versions write those nonstandard references again when they save a map.
 
 File → New creates a map skeleton with `config > docDirPath` (edit its child to your document directory) and `ToDo`.
 
