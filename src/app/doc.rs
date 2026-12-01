@@ -6,7 +6,6 @@
 //! changes that are not say why (`unfold_to_navigate`, `reveal`,
 //! `apply_refresh`, `set_new_node_text`).
 
-use super::drag::{DropPlace, DropTarget};
 use super::layout::{self, MapLayout};
 use super::view;
 use crate::mindmap::{MindMap, NodeId};
@@ -595,38 +594,75 @@ impl Doc {
         (n, serial)
     }
 
-    /// Moves the focused node one place up or down among its siblings.
+    /// Moves each selected sibling block one place, keeping its order.
     pub(super) fn move_focus(&mut self, up: bool) {
-        let focus = self.focus;
-        let Some(parent) = self.map.parent(focus) else { return };
-        let index = self.map.index_in_parent(focus).unwrap_or(0);
-        let new_index = if up { index.checked_sub(1) } else { Some(index + 1) };
-        if let Some(i) = new_index.filter(|&i| i < self.map.children(parent).len()) {
-            self.checkpoint();
-            self.map.move_node(focus, parent, Some(i));
-        }
+        let nodes = self.sorted_selection();
+        let selected: HashSet<_> = nodes.iter().copied().collect();
+        let old: Vec<_> = nodes.iter().map(|&n| (self.map.parent(n), self.map.index_in_parent(n))).collect();
+        self.change_or_revert(
+            |map| {
+                let order: Box<dyn Iterator<Item = &NodeId>> =
+                    if up { Box::new(nodes.iter()) } else { Box::new(nodes.iter().rev()) };
+                for &n in order {
+                    let Some(parent) = map.parent(n) else { continue };
+                    let i = map.index_in_parent(n).unwrap();
+                    let next = if up { i.checked_sub(1) } else { Some(i + 1) };
+                    if let Some(j) =
+                        next.filter(|&j| map.children(parent).get(j).is_some_and(|s| !selected.contains(s)))
+                    {
+                        map.move_node(n, parent, Some(j));
+                    }
+                }
+            },
+            |map| nodes.iter().map(|&n| (map.parent(n), map.index_in_parent(n))).ne(old),
+        );
     }
 
-    /// Makes the focused node the last child of its previous sibling (the
-    /// node above it), unfolding that node. Nothing happens for the root or a
-    /// first child.
+    /// Makes each selected sibling block children of its previous sibling.
     pub(super) fn indent_focus(&mut self) {
-        let focus = self.focus;
-        let above = self.map.parent(focus).and_then(|parent| {
-            let index = self.map.index_in_parent(focus)?.checked_sub(1)?;
-            self.map.children(parent).get(index).copied()
-        });
-        if let Some(node) = above {
-            self.move_nodes(&[focus], DropTarget { node, place: DropPlace::Child });
+        let nodes = self.sorted_selection();
+        let selected: HashSet<_> = nodes.iter().copied().collect();
+        let moves: Vec<_> = nodes
+            .iter()
+            .filter_map(|&n| {
+                let parent = self.map.parent(n)?;
+                let siblings = self.map.children(parent);
+                let mut i = self.map.index_in_parent(n)?;
+                while i > 0 && selected.contains(&siblings[i - 1]) {
+                    i -= 1;
+                }
+                i.checked_sub(1).map(|i| (n, siblings[i]))
+            })
+            .collect();
+        if moves.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        for (n, target) in moves {
+            self.map.set_folded(target, false);
+            self.map.move_node(n, target, None);
         }
     }
 
-    /// Makes the focused node the next sibling of its parent. Nothing happens
-    /// for the root or a child of the root.
+    /// Makes selected nodes siblings immediately after their respective parents.
     pub(super) fn outdent_focus(&mut self) {
-        let parent = self.map.parent(self.focus).filter(|&p| self.map.parent(p).is_some());
-        if let Some(node) = parent {
-            self.move_nodes(&[self.focus], DropTarget { node, place: DropPlace::After });
+        let moves: Vec<_> = self
+            .sorted_selection()
+            .into_iter()
+            .rev()
+            .filter_map(|n| {
+                let parent = self.map.parent(n)?;
+                let grandparent = self.map.parent(parent)?;
+                Some((n, parent, grandparent))
+            })
+            .collect();
+        if moves.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        for (n, parent, grandparent) in moves {
+            let index = self.map.index_in_parent(parent).unwrap() + 1;
+            self.map.move_node(n, grandparent, Some(index));
         }
     }
 
@@ -687,6 +723,69 @@ impl Doc {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selected_sibling_blocks_move_and_undo_together() {
+        let mut doc = doc();
+        let root = doc.map.root();
+        let nodes: Vec<_> = ["a", "b", "c", "d", "e"].iter().map(|s| doc.map.add_child(root, s)).collect();
+        let [a, b, c, d, e] = nodes[..] else { unreachable!() };
+        doc.select(vec![b, c]);
+        doc.move_focus(false);
+        assert_eq!(doc.map.children(root), vec![a, d, b, c, e]);
+        assert_eq!(doc.selection(), &[b, c]);
+        doc.undo();
+        assert_eq!(doc.map.children(root), nodes);
+        doc.redo();
+        assert_eq!(doc.map.children(root), vec![a, d, b, c, e]);
+        doc.move_focus(true);
+        assert_eq!(doc.map.children(root), nodes);
+    }
+
+    #[test]
+    fn selected_nodes_indent_and_outdent_in_order() {
+        let mut doc = doc();
+        let root = doc.map.root();
+        let a = doc.map.add_child(root, "a");
+        let b = doc.map.add_child(root, "b");
+        let child = doc.map.add_child(b, "child");
+        let c = doc.map.add_child(root, "c");
+        doc.map.set_folded(a, true);
+        doc.select(vec![b, child, c]);
+        doc.indent_focus();
+        assert_eq!(doc.map.children(a), vec![b, c]);
+        assert_eq!(doc.map.parent(child), Some(b));
+        assert!(!doc.map.is_folded(a));
+        assert_eq!(doc.selection(), &[b, child, c]);
+        doc.undo();
+        assert_eq!(doc.map.children(root), vec![a, b, c]);
+        assert!(doc.map.is_folded(a));
+        doc.redo();
+        doc.outdent_focus();
+        assert_eq!(doc.map.children(root), vec![a, b, c]);
+        assert_eq!(doc.map.parent(child), Some(b));
+    }
+
+    #[test]
+    fn immovable_blocks_do_not_prevent_other_blocks_or_create_undo() {
+        let mut doc = doc();
+        let root = doc.map.root();
+        let a = doc.map.add_child(root, "a");
+        let b = doc.map.add_child(root, "b");
+        let c = doc.map.add_child(root, "c");
+        doc.select(vec![a, c]);
+        doc.move_focus(true);
+        assert_eq!(doc.map.children(root), vec![a, c, b]);
+        doc.undo();
+        doc.select(vec![a]);
+        let dirty = doc.dirty;
+        let redo_len = doc.redo.len();
+        doc.move_focus(true);
+        doc.indent_focus();
+        doc.outdent_focus();
+        assert_eq!(doc.dirty, dirty);
+        assert!(doc.undo.is_empty());
+        assert_eq!(doc.redo.len(), redo_len);
+    }
     use super::*;
 
     fn doc() -> Doc {
