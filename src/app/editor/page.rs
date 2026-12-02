@@ -1409,12 +1409,17 @@ impl Page {
         if edit::enter_above(&self.text, &self.doc, region, sel).is_some() {
             return self.add_blank_beside(index, true, true);
         }
-        if sel.is_empty()
-            && sel.head == region.end
-            && block.outer.is_empty()
-            && matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_))
-        {
-            return self.add_blank_beside(index, false, false);
+        if sel.is_empty() && sel.head == region.end {
+            if matches!(block.kind, BlockKind::ListItem(_))
+                && let Some((text, at)) = blanks::insert_before_item_child(&self.doc, index)
+            {
+                // Inserting a blank row preserves the rest of the list's source.
+                self.set_text(text, Sel::caret(at));
+                return true;
+            }
+            if block.outer.is_empty() && matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_)) {
+                return self.add_blank_beside(index, false, false);
+            }
         }
         false
     }

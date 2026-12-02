@@ -8,7 +8,7 @@ use super::live_text::LiveMsg;
 use super::page::content_sel;
 use super::{Editor, EditorMsg, EditorPrefs, Effect};
 use crate::markdown::edit::{self, Sel};
-use crate::markdown::format;
+use crate::markdown::{BlockKind, format};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::text_editor::{Action, Edit, Motion};
 use iced::{Task, window};
@@ -194,6 +194,16 @@ impl Editor {
         // The rules work on the source: at the start / end of what a block
         // shows, that is its content's start / end.
         let sel = self.page.rule_sel();
+        let sel = if bind == Bind::Enter
+            && sel.is_empty()
+            && matches!(active.kind, BlockKind::Heading(_))
+            && active.live().is_some_and(|l| !l.display.text.is_empty() && l.sel.head == l.display.text.len())
+        {
+            // Closing ATX markers and Setext underlines are hidden in the heading.
+            Sel::caret(region.end)
+        } else {
+            sel
+        };
         if bind == Bind::Enter && self.page.enter_blank_line(&region, sel) {
             return self.focus();
         }

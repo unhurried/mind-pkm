@@ -898,10 +898,11 @@ impl Segmenter<'_> {
             let item_range = events[i].1.clone();
             let number = first_number.map(|n| n + index);
             index += 1;
-            let task = events[i + 1..item_end].iter().take(3).find_map(|(e, _)| match e {
-                Event::TaskListMarker(checked) => Some(*checked),
+            let task_marker = events[i + 1..item_end].iter().take(3).find_map(|(e, range)| match e {
+                Event::TaskListMarker(checked) => Some((*checked, range.start)),
                 _ => None,
             });
+            let task = task_marker.map(|(checked, _)| checked);
             let item_start = self.start(item_range.start, outer);
             let item = ListItem { depth, number, task, loose, subtree_end: item_range.end, list: top };
             // The item's block: its first block (or a tight item's text), up
@@ -944,9 +945,20 @@ impl Segmenter<'_> {
                     let line_start = text[..item_start].rfind('\n').map_or(0, |p| p + 1);
                     let line = &text[line_start..text[line_start..].find('\n').map_or(text.len(), |e| line_start + e)];
                     let prefix = prefix_len(line, outer.iter().map(|&c| self.containers[c].kind));
-                    // The content column: where its first content starts on its first line.
-                    let first = events[i + 1..item_end].first().map_or(item_range.end, |(_, r)| r.start);
-                    let indent = first.saturating_sub(line_start + prefix).min(line.len() - prefix);
+                    // A task box is part of the item's content. In a loose
+                    // item the opening paragraph's range can start past it.
+                    let first = task_marker.map_or_else(
+                        || events[i + 1..item_end].first().map_or(item_range.end, |(_, r)| r.start),
+                        |(_, start)| start,
+                    );
+                    let content = first.saturating_sub(line_start).clamp(prefix, line.len());
+                    // List indentation uses columns, with four-column tab stops.
+                    let column = |end| {
+                        line.as_bytes()[..end]
+                            .iter()
+                            .fold(0, |col, &byte| if byte == b'\t' { col + (4 - col % 4) } else { col + 1 })
+                    };
+                    let indent = column(content) - column(prefix);
                     let range = trim_end(text, item_start..item_range.end, &self.kinds(outer));
                     self.containers.push(Container { kind: ContainerKind::Item { depth, indent }, range });
                     self.containers.len() - 1

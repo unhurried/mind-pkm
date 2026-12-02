@@ -139,6 +139,7 @@ pub fn entries(page: &Page) -> Vec<Entry> {
     };
     let mut entries: Vec<Entry> = Vec::new();
     let mut previous_block = None;
+    let mut previous_blank = false;
     // How many blocks with a source of each hash came before.
     let mut sources: HashMap<u64, usize> = HashMap::new();
     for s in shown {
@@ -164,15 +165,14 @@ pub fn entries(page: &Page) -> Vec<Entry> {
             (Shown::Active, None, None) => 0..0,
         };
         let previous = entries.last();
-        let source_blank =
-            matches!(s, Shown::Blank { .. }) || s == Shown::Active && page.blank_line(covers.start).is_some();
-        let gap = if source_blank {
-            Gap::None
-        } else {
-            let gap = gap(previous_block.as_ref(), &kind);
+        let blank = matches!(s, Shown::Blank { .. }) || s == Shown::Active && pending.is_some();
+        // A run of editable blank rows starts like a paragraph. Each further
+        // row adds just one line, and the following block keeps its own gap.
+        let gap = if blank && previous_blank { Gap::None } else { gap(previous_block.as_ref(), &kind) };
+        if !blank {
             previous_block = Some(kind.clone());
-            gap
-        };
+        }
+        previous_blank = blank;
         let shared = previous.map(|p| shared(&p.outer, &outer)).unwrap_or_default();
         let key = match s {
             Shown::Block(_) => {

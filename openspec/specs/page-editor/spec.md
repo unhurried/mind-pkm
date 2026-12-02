@@ -342,7 +342,7 @@ At the start of a nonempty rendered paragraph or heading with a collapsed select
 - **AND** the caret stays before the original text and the empty paragraph stays visible when the page is saved and reopened
 
 ### Requirement: Enter in lists, quotes and code
-Enter SHALL split a list item at the caret and activate the second item. New empty task items SHALL be unchecked. The parts of a completed task that contain its text SHALL stay checked. Ordered items SHALL be written sequentially from the list's first number. Enter in an empty item SHALL end the list or outdent a nested item. A quote SHALL keep added paragraphs inside it until Enter is pressed in an empty one. Enter SHALL keep indentation when breaking a line in a code or source block.
+Except at the end before child blocks, Enter SHALL split a list item at the caret and activate the second item. New empty task items SHALL be unchecked. Split parts retaining completed task text SHALL stay checked. Ordered items SHALL count from the list's first number. Enter in an empty item SHALL end the list or outdent a nested item. Enter SHALL add paragraphs inside a quote until Enter in an empty one. Enter SHALL preserve indentation in code and source blocks.
 
 #### Scenario: Next task item
 - **WHEN** Enter is pressed at the end of `- [x] done`
@@ -380,9 +380,9 @@ Enter SHALL split a list item at the caret and activate the second item. New emp
 - **THEN** the blank line is added after the first body line and the page keeps the front matter block
 
 ### Requirement: Enter at the end of a list item with blocks below
-Enter at the end of the text of a list item that has blocks below its text SHALL decide by the first of them:
-- a nested item: the new item SHALL follow the text right away and the blocks below SHALL become the new item's, at their level; a blank line between the text and them SHALL go before the new item;
-- another block (a paragraph, a code block, a quote): the blocks SHALL stay the item's and the new item SHALL follow them.
+Enter at the end of a list item's text SHALL use the first child block:
+- If it is a nested item, insert and activate a new item after the text. Move the blocks below into the new item at their existing depth and place any intervening blank line before it.
+- Otherwise, insert and activate a saved blank row inside the item before the child block. Keep the child blocks in their original item.
 
 #### Scenario: New item above a nested item
 - **WHEN** Enter is pressed at the end of `a` in the list item `a` with the nested item `b`
@@ -392,9 +392,19 @@ Enter at the end of the text of a list item that has blocks below its text SHALL
 - **WHEN** Enter is pressed at the end of `a` in the list item `a` whose nested item `b` follows after a blank line
 - **THEN** the blank line comes before the new empty item, and `b` stays nested right below it
 
+#### Scenario: Enter before a child table
+- **WHEN** Enter is pressed at the end of an item whose first child block is a table
+- **THEN** the caret moves to a blank row at the item's content indentation between the item text and the table
+- **AND** text typed on the row becomes a paragraph of the same item before the table
+
 #### Scenario: An item with a code block below its text
-- **WHEN** Enter is pressed at the end of the item `* aaa` that has a code block below its text, and `b` is typed
-- **THEN** the code block stays in the item `aaa`, and a new item `b` follows it
+- **WHEN** Enter is pressed at the end of an item with a code block below its text
+- **THEN** the caret moves to a blank row inside the item above the code block
+
+#### Scenario: Enter before another child block
+- **WHEN** Enter is pressed at the end of an item whose first child block is a paragraph, code block, heading, or quote
+- **THEN** the caret moves to a blank row before that block inside the item
+- **AND** undo restores the original source and caret
 
 ### Requirement: Backspace and Delete across blocks
 Backspace at the start of the text of a heading, quote or the first list item at the top level SHALL remove its block marker (`# `, `- `, `1. `, `> `), making the block a paragraph. Backspace at the very start of a paragraph SHALL join it to the end of the previous paragraph, heading or list item, and otherwise move the cursor to the end of the previous block. Delete at the very end of a block SHALL join the next block's text in the same way.
@@ -887,3 +897,10 @@ The user SHALL be able to click or move the caret into each visible blank row. E
 #### Scenario: Typing on a blank line
 - **WHEN** text is typed into an editable blank row between paragraphs
 - **THEN** it becomes a separate paragraph and the neighboring paragraphs remain distinct
+
+### Requirement: Spacing above editable blank rows
+The first editable blank row in a run following a rendered block SHALL have the preceding spacing of a paragraph. Subsequent rows in the run SHALL each occupy one line. Leading blank rows SHALL occupy one line each.
+
+#### Scenario: Typing on the first blank row below a heading
+- **WHEN** Enter is pressed at the end of a rendered heading and text is typed on the resulting blank row
+- **THEN** the preceding spacing is the same before and after typing, whether the heading ends the page or another block follows
