@@ -882,7 +882,15 @@ fn enter_block(text: &str, doc: &Document, region: Range<usize>, sel: Sel) -> Op
             let indent: String = text[line.start..c].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
             Some(Edited::new(splice(text, c..c, &format!("\n{indent}")), c + 1 + indent.len()))
         }
-        BlockKind::ListItem(item) => Some(enter_list_item(text, region, c, &item)),
+        BlockKind::ListItem(item) => {
+            if at_end
+                && let Some(index) = doc.block_at(region.start).filter(|&i| doc.blocks[i].range.start == region.start)
+                && let Some((text, at)) = super::blanks::insert_before_item_child(doc, index)
+            {
+                return Some(Edited::new(text, at));
+            }
+            Some(enter_list_item(text, region, c, &item))
+        }
         BlockKind::Quote => Some(enter_quote(text, region, c, line, line_text)),
         BlockKind::ThematicBreak => Some(Edited::pending(text.to_string(), Pending::after(text, region.end))),
         _ => {
@@ -956,18 +964,12 @@ fn enter_list_item(text: &str, region: Range<usize>, c: usize, item: &ListItem) 
             edited
         }
     };
-    let end = match below_item_text(text, region.end, item.subtree_end, m.indent) {
-        _ if rest_start < region.end => rest_start,
+    let end = if rest_start < region.end {
+        rest_start
+    } else {
         // Nested items stay nested, in the new item: an empty item can't have
         // a blank line before its first block, so the blank lines go.
-        Some((pos, true)) => pos,
-        // Other blocks would be the new empty item's first block, which can't
-        // be typed before: they stay the item's, and the new one follows them.
-        Some((_, false)) => {
-            let at = text[..item.subtree_end.max(region.end)].trim_end().len();
-            return finish(splice(text, at..at, &insert), at + insert.len());
-        }
-        None => rest_start,
+        nested_item_gap(text, region.end, item.subtree_end, m.indent).unwrap_or(rest_start)
     };
     finish(splice(text, c..end, &insert), c + insert.len())
 }
@@ -1017,10 +1019,9 @@ fn renumber_split_list(mut edited: Edited, emptied_item: Option<usize>) -> Edite
     Edited::new(out, caret)
 }
 
-/// The first block an item has below its text ending at `end` (its marker
-/// indented by `indent`): where the blank lines before it start, and whether
-/// it is a nested list item.
-fn below_item_text(text: &str, end: usize, subtree_end: usize, indent: usize) -> Option<(usize, bool)> {
+/// The gap before a nested item immediately below its parent's text, starting
+/// at the end of the parent text's last line, before any blank lines.
+fn nested_item_gap(text: &str, end: usize, subtree_end: usize, indent: usize) -> Option<usize> {
     let mut pos = end;
     while text[pos..].starts_with('\n') {
         let next = line_range(text, pos + 1);
@@ -1032,7 +1033,7 @@ fn below_item_text(text: &str, end: usize, subtree_end: usize, indent: usize) ->
             let nested = line.len() - line.trim_start().len() > indent;
             let item =
                 line_marker(line).is_some_and(|m| matches!(m.kind, MarkerKind::Bullet(_) | MarkerKind::Ordered(..)));
-            return nested.then_some((pos, item));
+            return (nested && item).then_some(pos);
         }
         pos = next.end;
     }
@@ -1788,14 +1789,11 @@ mod tests {
         assert_eq!(enter_at("* a‸\n\n  * b"), "* a\n\n* ‸\n  * b");
         assert_eq!(enter_at("* x\n\n  * a‸\n\n    * b"), "* x\n\n  * a\n\n  * ‸\n    * b");
         assert_eq!(enter_at("> * a‸\n>\n>   * b"), "> * a\n>\n> * ‸\n>   * b");
-        // Other blocks stay the item's: the new item follows them.
-        assert_eq!(enter_at("- a‸\n\n  more"), "- a\n\n  more\n\n- ‸");
-        assert_eq!(
-            enter_at("* aaa‸\n\n  \n  ```json\n  aaa\n  ```\n"),
-            "* aaa\n\n  \n  ```json\n  aaa\n  ```\n\n* ‸\n"
-        );
-        assert_eq!(enter_at("1. a‸\n   ```\n   x\n   ```\n2. b"), "1. a\n   ```\n   x\n   ```\n2. ‸\n3. b");
-        assert_eq!(enter_at("> - a‸\n>\n>   > q"), "> - a\n>\n>   > q\n>\n> - ‸");
+        // A non-list block stays in the item, below an editable blank row.
+        assert_eq!(enter_at("- a‸\n\n  more"), "- a\n\n‸\n  more");
+        assert_eq!(enter_at("* aaa‸\n\n  \n  ```json\n  aaa\n  ```\n"), "* aaa\n\n  \n‸\n  ```json\n  aaa\n  ```\n");
+        assert_eq!(enter_at("1. a‸\n   ```\n   x\n   ```\n2. b"), "1. a\n\n‸\n   ```\n   x\n   ```\n2. b");
+        assert_eq!(enter_at("> - a‸\n>\n>   > q"), "> - a\n>\n> ‸\n>   > q");
         // With text moving into the new item, the blank line stays.
         assert_eq!(enter_at("* a‸b\n\n  * c"), "* a\n\n* ‸b\n\n  * c");
         // Not the next item at the same level.

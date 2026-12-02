@@ -256,6 +256,24 @@ impl BlankLine {
 /// Add exactly one editable row beside a block. Creating a new gap can also
 /// need a separator, for example before a paragraph in a tight list item.
 pub(crate) fn insert_beside(doc: &Document, index: usize, before: bool) -> Option<(String, usize)> {
+    insert_beside_with_owner(doc, index, before, &doc.blocks[index].outer)
+}
+
+/// Insert a row at the item's content indentation, before a child block
+/// (which may itself be inside a quote or another container).
+pub(crate) fn insert_before_item_child(doc: &Document, index: usize) -> Option<(String, usize)> {
+    let item = &doc.blocks[index];
+    let child = doc.blocks.get(index + 1)?;
+    let outer = child.outer.strip_prefix(item.outer.as_slice())?;
+    let (&owner, _) = outer.split_first()?;
+    let container = &doc.containers[owner];
+    if !matches!(container.kind, ContainerKind::Item { .. }) || container.range.start != item.range.start {
+        return None;
+    }
+    insert_beside_with_owner(doc, index + 1, true, &child.outer[..item.outer.len() + 1])
+}
+
+fn insert_beside_with_owner(doc: &Document, index: usize, before: bool, outer: &[usize]) -> Option<(String, usize)> {
     let block = &doc.blocks[index];
     let gap_index = if before { index } else { index + 1 };
     let (old_rows, reserved) = blank_rows(doc, gap_index, is_list_separator(doc, gap_index));
@@ -264,7 +282,8 @@ pub(crate) fn insert_beside(doc: &Document, index: usize, before: bool) -> Optio
     } else {
         reserved.map_or_else(|| line_after(&doc.text, block.range.end), |line| line.end)
     };
-    let prefix = container_prefix(&doc.outer_kinds(index), true);
+    let kinds: Vec<_> = outer.iter().map(|&i| doc.containers[i].kind).collect();
+    let prefix = container_prefix(&kinds, true);
     let separator = if !before && !doc.text[..line].ends_with('\n') { "\n" } else { "" };
     for count in 1..=2 {
         let insert = format!("{separator}{}", format!("{prefix}\n").repeat(count));
@@ -275,8 +294,10 @@ pub(crate) fn insert_beside(doc: &Document, index: usize, before: bool) -> Optio
         }
         let (new_rows, _) = blank_rows(&new, gap_index, is_list_separator(&new, gap_index));
         if new_rows.len() == old_rows.len() + 1
-            && let Some(row) =
-                new_rows.iter().rev().find(|r| r.range.start >= line && r.range.end <= line + insert.len())
+            && let Some(row) = new_rows
+                .iter()
+                .rev()
+                .find(|r| r.range.start >= line && r.range.end <= line + insert.len() && r.outer == outer)
         {
             return Some((text, row.at));
         }

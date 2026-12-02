@@ -494,8 +494,82 @@ fn enter_after_an_items_text_keeps_its_code_block() {
     editor(&mut app, id, EditorMsg::Bind(Bind::Enter));
     typing(&mut app, id, "b");
     // The extra blank row before the code block survives editing the list.
-    assert_eq!(page_text(&app, id), "* aaa\n\n  \n  ```json\n  aaa\n  ```\n\n* b\n");
-    assert_eq!(app.editors[&id].page.region_text(), Some("* b"));
+    assert_eq!(page_text(&app, id), "* aaa\n\n  \n  b\n\n  ```json\n  aaa\n  ```\n");
+    assert_eq!(app.editors[&id].page.region_text(), Some("  b"));
+}
+
+#[test]
+fn enter_inserts_a_source_row_inside_the_item_before_its_first_child_block() {
+    use super::super::{column, page::Page};
+    use crate::markdown::{BlockKind, parse::ContainerKind};
+
+    for (item, child, depth) in [
+        ("- item", "\n  | a |\n  | --- |\n  | b |\n", 0),
+        ("12. item", "\n    | a |\n    | --- |\n    | b |\n13. next\n", 0),
+        ("-\titem", "\n    | a |\n    | --- |\n    | b |\n", 0),
+        ("- first line\n  item", "\n  | a |\n  | --- |\n  | b |\n", 0),
+        ("- [x] item  ", "\n\n  paragraph\n", 0),
+        ("- item", "\n\n      indented code\n", 0),
+        ("- item", "\n  ## heading\n  > quote\n", 0),
+        ("- item", "\n  > quote\n", 0),
+        ("- item", "\n\n  ---\n", 0),
+        ("- item", "\n\n  $$\n  x^2\n  $$\n", 0),
+        ("- item", "\n  <div>html</div>\n", 0),
+        ("> - item", "\n>   | a |\n>   | --- |\n>   | b |\n", 0),
+        ("- outer\n  - item", "\n    > - quoted list\n", 1),
+    ] {
+        let source = format!("{item}{child}");
+        let (mut app, _f, _, path) = app_with_page(&source);
+        let id = open_with_f1(&mut app);
+        click_after(&mut app, id, item);
+        let page = &app.editors[&id].page;
+        let original_caret = page.sel();
+        let region = &page.active().unwrap().region;
+        let item_index = page.doc().block_at(region.start).unwrap();
+        let child_index = item_index + 1;
+        let child_kind = page.doc().blocks[child_index].kind.clone();
+        let child_source = page.doc().source(child_index).to_owned();
+        let original_rows = page.blank_lines().len();
+
+        bind(&mut app, id, Bind::Enter);
+        let page = &app.editors[&id].page;
+        let caret = page.sel().head;
+        let row = page.blank_line(caret).unwrap_or_else(|| panic!("{source:?} -> {:?}", page.text()));
+        assert_eq!(row.before, child_index, "{source:?}");
+        let kinds = row.kinds(page.doc());
+        assert!(matches!(kinds.last(), Some(ContainerKind::Item { depth: d, .. }) if *d == depth), "{source:?}");
+        assert_eq!(page.pending().unwrap().outer, kinds);
+        assert_eq!(page.doc().source(child_index), child_source);
+        assert_eq!(
+            std::mem::discriminant(&page.doc().blocks[child_index].kind),
+            std::mem::discriminant(&child_kind),
+            "{source:?}"
+        );
+        assert_eq!(page.blank_lines().len(), original_rows + 1);
+        let entries = column::entries(page);
+        let active = entries.iter().position(|e| e.shown == column::Shown::Active).unwrap();
+        assert_eq!(entries[active].gap, column::Gap::Normal);
+        assert_eq!(entries[active + 1].shown, column::Shown::Block(child_index));
+
+        let blank = page.text().to_owned();
+        let blank_caret = page.sel();
+        editor(&mut app, id, EditorMsg::Command(EditorCommand::Undo));
+        assert_eq!(page_text(&app, id), source);
+        assert_eq!(app.editors[&id].page.sel(), original_caret);
+        editor(&mut app, id, EditorMsg::Command(EditorCommand::Redo));
+        assert_eq!(app.editors[&id].page.sel(), blank_caret);
+        editor(&mut app, id, EditorMsg::Command(EditorCommand::Save));
+        let reopened = Page::open(&path).unwrap();
+        assert_eq!(reopened.text(), blank);
+        assert_eq!(reopened.blank_line(caret).unwrap().kinds(reopened.doc()), kinds);
+
+        typing(&mut app, id, "inserted");
+        let page = &app.editors[&id].page;
+        assert_eq!(page.doc().blocks[child_index].kind, BlockKind::Paragraph, "{source:?} -> {:?}", page.text());
+        assert_eq!(page.doc().source(child_index).trim_start_matches([' ', '>']), "inserted");
+        assert_eq!(page.doc().outer_kinds(child_index), kinds, "{source:?} -> {:?}", page.text());
+        assert_eq!(page.doc().source(child_index + 1), child_source);
+    }
 }
 
 #[test]
@@ -624,6 +698,39 @@ fn enter_at_a_heading_start_keeps_the_caret_in_the_heading() {
         editor(&mut app, id, EditorMsg::Command(EditorCommand::Redo));
         type_keys(&mut app, id, "New ");
         assert_eq!(page_text(&app, id), after.replace("Plan", "New Plan"));
+    }
+}
+
+#[test]
+fn blank_rows_after_rendered_text_have_paragraph_spacing_before_typing() {
+    use super::super::column::{Gap, Shown, entries};
+
+    for source in [
+        "# Plan",
+        "###### Plan\n\nAfter\n",
+        "### Plan ###\nAfter\n",
+        "Plan\n====\n",
+        "Plan\n----\n\nAfter\n",
+        "Plan\n\nAfter\n",
+        "> Plan\n>\n> After\n",
+        "> ## Plan ###\n",
+    ] {
+        let (mut app, _f, _, _) = app_with_page(source);
+        let id = open_with_f1(&mut app);
+        let original = app.editors[&id].page.doc().source(0).to_owned();
+        click_after(&mut app, id, "Plan");
+        bind(&mut app, id, Bind::Enter);
+        let page = &app.editors[&id].page;
+        assert!(page.pending().is_some(), "{source:?} -> {:?}", page.text());
+        let before = entries(page);
+        assert_eq!(before[1].shown, Shown::Active, "{source:?}");
+        assert_eq!(before[1].gap, Gap::Normal, "{source:?}");
+        assert_eq!(page.doc().source(0), original);
+
+        typing(&mut app, id, "Body");
+        let after = entries(&app.editors[&id].page);
+        assert_eq!(after[1].shown, Shown::Active, "{source:?}");
+        assert_eq!(after[1].gap, before[1].gap, "{source:?}");
     }
 }
 
@@ -868,6 +975,7 @@ fn a_paragraph_typed_into_a_math_block_keeps_the_cursor() {
 
 #[test]
 fn enter_in_blank_rows_adds_one_line_per_edit_and_saves_them() {
+    use super::super::column::{Gap, Shown, entries};
     use super::super::page::Page;
 
     for (source, expected, block, first, last) in [
@@ -885,6 +993,12 @@ fn enter_in_blank_rows_adds_one_line_per_edit_and_saves_them() {
             assert_eq!(app.editors[&id].page.sel().head, at);
         }
         assert_eq!(page_text(&app, id), expected);
+        let gaps = entries(&app.editors[&id].page)
+            .into_iter()
+            .filter(|e| !matches!(e.shown, Shown::Block(_)))
+            .map(|e| e.gap)
+            .collect::<Vec<_>>();
+        assert_eq!(gaps, [Gap::Normal, Gap::None, Gap::None]);
         editor(&mut app, id, EditorMsg::Command(EditorCommand::Save));
         let reopened = Page::open(&path).unwrap();
         assert_eq!(reopened.text(), expected);
