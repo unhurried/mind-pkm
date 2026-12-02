@@ -78,23 +78,56 @@ fn rename_page(map: &mut MindMap, doc_dir: &Path, id: NodeId, new_name: &str) ->
     if new_assets.exists() && !paths::same_file(&assets, &new_assets) {
         return Err("new page assets directory already exists.".into());
     }
+    let prepared = prepare_renamed_page(&page, &assets, &new_page, &new_assets).map_err(|e| e.to_string())?;
+    let has_assets = assets.try_exists().map_err(|e| e.to_string())?;
     std::fs::rename(&page, &new_page).map_err(|_| "failed to rename page file.")?;
-    if assets.exists() && std::fs::rename(&assets, &new_assets).is_err() {
-        let _ = std::fs::rename(&new_page, &page);
-        return Err("failed to rename page assets directory.".into());
+    if has_assets && std::fs::rename(&assets, &new_assets).is_err() {
+        return Err(restore_rename("failed to rename page assets directory.".into(), &new_page, &page));
     }
-
-    // Literal replace, not regex: page names may contain metacharacters ("C++ Memo").
-    let text = read_page(&new_page).map_err(|e| e.to_string())?;
-    let text = text.replace(&paths::file_name(&page), &paths::file_name(&new_page));
-    let text = text.replace(&paths::file_name(&assets), &paths::file_name(&new_assets));
-    write_page(&new_page, &text).map_err(|e| e.to_string())?;
+    if let Err(e) = prepared.persist(&new_page) {
+        let mut error = e.error.to_string();
+        if has_assets {
+            error = restore_rename(error, &new_assets, &assets);
+        }
+        return Err(restore_rename(error, &new_page, &page));
+    }
 
     map.set_text(id, new_name);
     map.set_link_file(id, &new_page);
     // The ToDo items copied from this page name it too.
     rename_todo_items(map, doc_dir, &old_name, new_name);
     Ok(())
+}
+
+/// Finish all content I/O before moving either original. Publishing the temporary
+/// file then either replaces the complete page or leaves the original intact.
+fn prepare_renamed_page(
+    page: &Path,
+    assets: &Path,
+    new_page: &Path,
+    new_assets: &Path,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Read;
+    let mut original = std::fs::OpenOptions::new().read(true).write(true).open(page)?;
+    let permissions = original.metadata()?.permissions();
+    if permissions.readonly() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let mut text = String::new();
+    original.read_to_string(&mut text)?;
+    let text = crate::markdown::images::rename_page_references(page, assets, new_page, new_assets, strip_bom(&text));
+    let prepared = tempfile::NamedTempFile::new_in(page.parent().expect("page in document directory"))?;
+    crate::markdown::page::write_page_to(prepared.as_file(), &text)?;
+    prepared.as_file().sync_all()?;
+    prepared.as_file().set_permissions(permissions)?;
+    Ok(prepared)
+}
+
+fn restore_rename(error: String, from: &Path, to: &Path) -> String {
+    match std::fs::rename(from, to) {
+        Ok(()) => error,
+        Err(e) => format!("{error} Failed to restore {} to {}: {e}", from.display(), to.display()),
+    }
 }
 
 fn rename_directory(map: &mut MindMap, doc_dir: &Path, id: NodeId, new_name: &str) -> Result<(), String> {
@@ -459,6 +492,67 @@ mod tests {
         assert_eq!(f.map.text(n), "Rust Memo");
         assert_eq!(doc_type(&f.map, n, &f.doc_dir), Some(DocType::Page));
         assert_eq!(f.map.text(item), "step (Rust Memo)");
+    }
+
+    #[test]
+    fn rename_page_preserves_other_files_and_only_rewrites_original_references_once() {
+        let mut f = Fixture::new();
+        let page = f.write_page(
+            "Note",
+            concat!(
+                "[self](./Note.md#part) ![photo](Note.assets/p.png)\r\n",
+                "[other](OtherNote.md) ![other](OtherNote.assets/p.png) [space](My Note.md)\r\n",
+                "[subdir](sub/Note.md) [web](https://example.org/Note.md) [backup](Note.md.bak)\r\n\r\n",
+                "[ref]: <My Note.md>\r\n[self]: ./Note.md#top\r\n\r\n",
+                "See Note.md, OtherNote.md and Note.md.bak.\r\n",
+            ),
+        );
+        let root = f.map.root();
+        let n = f.add_page_node(root, "Note");
+        rename(&mut f.map, n, DocType::Page, "Note.assets copy").unwrap();
+        assert!(!page.exists());
+        assert_eq!(
+            read_page(&f.doc_dir.join("Note.assets copy.md")).unwrap(),
+            concat!(
+                "[self](./Note.assets copy.md#part) ![photo](Note.assets copy.assets/p.png)\r\n",
+                "[other](OtherNote.md) ![other](OtherNote.assets/p.png) [space](My Note.md)\r\n",
+                "[subdir](sub/Note.md) [web](https://example.org/Note.md) [backup](Note.md.bak)\r\n\r\n",
+                "[ref]: <My Note.md>\r\n[self]: <./Note.assets copy.md#top>\r\n\r\n",
+                "See Note.assets copy.md, OtherNote.md and Note.md.bak.\r\n",
+            )
+        );
+    }
+
+    #[test]
+    fn rename_page_failure_keeps_original_files_and_links_for_retry() {
+        let mut f = Fixture::new();
+        let page = f.write_page("Note", "[self](Note.md)");
+        let assets = assets_dir(&f.doc_dir, "Note");
+        std::fs::create_dir(&assets).unwrap();
+        std::fs::write(assets.join("photo"), b"attachment").unwrap();
+        let root = f.map.root();
+        let n = f.add_page_node(root, "Note");
+        let todo = f.todo;
+        let item = f.add_page_node(todo, "Note");
+        f.map.set_text(item, "step (Note)");
+        let original = std::fs::read(&page).unwrap();
+        let permissions = std::fs::metadata(&page).unwrap().permissions();
+        let mut readonly = permissions.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&page, readonly).unwrap();
+        assert!(rename(&mut f.map, n, DocType::Page, "Memo").is_err());
+        assert_eq!(std::fs::read(&page).unwrap(), original);
+        assert_eq!(std::fs::read(assets.join("photo")).unwrap(), b"attachment");
+        assert!(!f.doc_dir.join("Memo.md").exists());
+        assert!(!f.doc_dir.join("Memo.assets").exists());
+        assert_eq!(f.map.text(n), "Note");
+        assert_eq!(f.map.text(item), "step (Note)");
+        assert_eq!(f.map.link_file(n).unwrap(), page);
+        assert_eq!(f.map.link_file(item).unwrap(), page);
+        std::fs::set_permissions(&page, permissions).unwrap();
+        rename(&mut f.map, n, DocType::Page, "Memo").unwrap();
+        assert_eq!(read_page(&f.doc_dir.join("Memo.md")).unwrap(), "[self](Memo.md)");
+        assert_eq!(std::fs::read(f.doc_dir.join("Memo.assets/photo")).unwrap(), b"attachment");
     }
 
     #[test]

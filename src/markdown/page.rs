@@ -22,7 +22,12 @@ pub fn read_page(path: &Path) -> std::io::Result<String> {
 
 /// Writes a page as UTF-8 with a byte-order mark.
 pub fn write_page(path: &Path, text: &str) -> std::io::Result<()> {
-    std::fs::write(path, format!("{BOM}{text}"))
+    write_page_to(std::fs::File::create(path)?, text)
+}
+
+pub(crate) fn write_page_to(mut file: impl std::io::Write, text: &str) -> std::io::Result<()> {
+    file.write_all(BOM.as_bytes())?;
+    file.write_all(text.as_bytes())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
