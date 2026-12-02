@@ -235,9 +235,94 @@ pub fn local_path(page: &Path, dest: &str, root_url: Option<&str>) -> Option<Pat
 /// destination is rewritten, escaped when the destination is: `./`, `<...>`,
 /// the other segments and any `#anchor` stay as they are written.
 pub fn rename_destinations(page: &Path, text: &str, old: &Path, new_name: &str) -> (String, usize) {
+    let mut count = 0;
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    for range in inline_destination_ranges(text) {
+        if let Some(renamed) = renamed_destination(page, &text[range.clone()], old, new_name) {
+            out.push_str(&text[pos..range.start]);
+            out.push_str(&renamed);
+            pos = range.end;
+            count += 1;
+        }
+    }
+    out.push_str(&text[pos..]);
+    (out, count)
+}
+
+/// A page rename updates both destinations in a single pass over the original text.
+pub(crate) fn rename_page_references(
+    page: &Path,
+    assets: &Path,
+    new_page: &Path,
+    new_assets: &Path,
+    text: &str,
+) -> String {
+    let files = [(page, paths::file_name(new_page)), (assets, paths::file_name(new_assets))];
+    let old_name = paths::file_stem(page);
+    let new_name = paths::file_stem(new_page);
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    let mut ranges: Vec<_> = inline_destination_ranges(text).into_iter().map(|r| (r, false)).collect();
+    // A reference-style link stores its destination at the definition.
+    for (_, definition) in pulldown_cmark::Parser::new(text).reference_definitions().iter() {
+        let source = &text[definition.span.clone()];
+        let Some((_, tail)) = source.split_once("]:") else { continue };
+        let tail = tail.trim_start();
+        let dest = tail.strip_prefix('<').unwrap_or(tail);
+        if !definition.dest.is_empty() && dest.starts_with(definition.dest.as_ref()) {
+            let start = definition.span.end - dest.len();
+            ranges.push((start..start + definition.dest.len(), !tail.starts_with('<')));
+        }
+    }
+    ranges.sort_by_key(|(range, _)| range.start);
+    for (range, bare_definition) in ranges {
+        if range.start < pos {
+            continue;
+        }
+        append_filename_mentions(&mut out, &text[pos..range.start], &old_name, &new_name);
+        let dest = &text[range.clone()];
+        let renamed = files.iter().find_map(|(old, new)| renamed_destination(page, dest, old, new));
+        match renamed {
+            Some(link) if bare_definition && link.contains(char::is_whitespace) => {
+                out.push('<');
+                out.push_str(&link);
+                out.push('>');
+            }
+            Some(link) => out.push_str(&link),
+            None => out.push_str(dest),
+        }
+        pos = range.end;
+    }
+    append_filename_mentions(&mut out, &text[pos..], &old_name, &new_name);
+    out
+}
+
+/// Legacy pages also name their files in plain text, e.g. "see C++ Memo.md".
+fn append_filename_mentions(out: &mut String, text: &str, old_name: &str, new_name: &str) {
+    let mut pos = 0;
+    for (start, _) in text.match_indices(old_name) {
+        let end = start + old_name.len();
+        let Some(after) = text[end..].strip_prefix(".md").or_else(|| text[end..].strip_prefix(".assets")) else {
+            continue;
+        };
+        let before = text[..start].chars().next_back();
+        let at_start = before.is_none_or(|c| c.is_whitespace() || "(\"'`[<=".contains(c));
+        let at_end = after.chars().next().is_none_or(|c| c.is_whitespace() || "/\\#)\"'`]>:,;!?".contains(c))
+            || after.strip_prefix('.').is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
+        if at_start && at_end {
+            out.push_str(&text[pos..start]);
+            out.push_str(new_name);
+            pos = end;
+        }
+    }
+    out.push_str(&text[pos..]);
+}
+
+fn inline_destination_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     use pulldown_cmark::{Event, Tag};
     let doc = super::parse::Document::parse(text);
-    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut ranges = Vec::new();
     for (event, range) in &doc.events {
         let dest = match event {
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => dest_url.as_ref(),
@@ -252,21 +337,12 @@ pub fn rename_destinations(page: &Path, text: &str, old: &Path, new_name: &str) 
         else {
             continue;
         };
-        let Some(renamed) = renamed_destination(page, dest, old, new_name) else { continue };
         let start = range.start + at;
-        edits.push((start..start + dest.len(), renamed));
+        ranges.push(start..start + dest.len());
     }
-    edits.sort_by_key(|(r, _)| r.start);
-    edits.dedup_by_key(|(r, _)| r.start);
-    let mut out = String::with_capacity(text.len());
-    let mut pos = 0;
-    for (r, with) in &edits {
-        out.push_str(&text[pos..r.start]);
-        out.push_str(with);
-        pos = r.end;
-    }
-    out.push_str(&text[pos..]);
-    (out, edits.len())
+    ranges.sort_by_key(|r| r.start);
+    ranges.dedup_by_key(|r| r.start);
+    ranges
 }
 
 /// `dest` with the segment naming `old` replaced by `new_name`, when it
@@ -306,7 +382,8 @@ fn renamed_destination(page: &Path, dest: &str, old: &Path, new_name: &str) -> O
         return None;
     }
     let escaped = decoded(path) != path;
-    let new_segment = if escaped { escape_path(new_name) } else { new_name.to_string() };
+    let new_segment =
+        if escaped || new_name.contains(['#', '%', '(', ')']) { escape_path(new_name) } else { new_name.to_string() };
     segments[index] = &new_segment;
     Some(format!("{}{anchor}", segments.join("/")))
 }
