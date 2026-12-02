@@ -282,10 +282,8 @@ mod tests {
     fn blocks_with_the_room_between_them() {
         let p = page("# Title\n\nPara\n\n- a\n- b\n\n1. c\n\n## Next\n");
         let entries = entries(&p);
-        let blocks: Vec<_> = entries.iter().filter(|e| matches!(e.shown, Shown::Block(_))).collect();
-        assert_eq!(blocks.iter().map(|e| e.shown).collect::<Vec<_>>(), (0..6).map(Shown::Block).collect::<Vec<_>>());
-        assert_eq!(entries.len() - blocks.len(), 4);
-        let gaps: Vec<Gap> = blocks.iter().map(|e| e.gap).collect();
+        assert_eq!(entries.iter().map(|e| e.shown).collect::<Vec<_>>(), (0..6).map(Shown::Block).collect::<Vec<_>>());
+        let gaps: Vec<Gap> = entries.iter().map(|e| e.gap).collect();
         assert_eq!(gaps, [Gap::None, Gap::Normal, Gap::Normal, Gap::Tight, Gap::Normal, Gap::Heading]);
     }
 
@@ -384,11 +382,10 @@ mod tests {
     fn blocks_in_a_quote_share_it_through_the_gap() {
         let p = page("before\n\n> one\n>\n> two\n");
         let entries = entries(&p);
-        assert_eq!(entries.len(), 4);
-        assert!(entries[1].kinds().is_empty(), "the blank line before is outside the quote");
-        assert_eq!(entries[2].kinds(), [ContainerKind::Quote]);
-        assert!(entries[2].shared.is_empty(), "the paragraph before is outside the quote");
-        assert_eq!(entries[3].shared, [ContainerKind::Quote]);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[1].kinds(), [ContainerKind::Quote]);
+        assert!(entries[1].shared.is_empty(), "the paragraph before is outside the quote");
+        assert_eq!(entries[2].shared, [ContainerKind::Quote]);
     }
 
     #[test]

@@ -63,18 +63,46 @@ fn an_empty_template_item_is_typed_into() {
 
 #[test]
 fn a_click_in_the_gap_between_blocks_goes_to_the_nearer_block() {
-    let (mut app, _f, _, _) = app_with_page("* one\n* two\n\nAfter\n");
-    let id = open_with_f1(&mut app);
-    let blocks = app.editors[&id].page.doc().blocks.clone();
-    // The upper half of the gap: the end of the block above.
-    editor(&mut app, id, EditorMsg::PressedAt(blocks[1].range.end));
-    typing(&mut app, id, "!");
-    assert_eq!(page_text(&app, id), "* one\n* two!\n\nAfter\n");
-    // The lower half: the start of the block below.
-    let below = app.editors[&id].page.doc().blocks[2].range.start;
-    editor(&mut app, id, EditorMsg::PressedAt(below));
-    typing(&mut app, id, "?");
-    assert_eq!(page_text(&app, id), "* one\n* two!\n\n?After\n");
+    use super::super::column::{Gap, Shown, entries};
+
+    for before in ["* one\n* two", "## Plan"] {
+        let (mut app, _f, _, _) = app_with_page(&format!("{before}\n\nAfter\n"));
+        let id = open_with_f1(&mut app);
+        let page = &app.editors[&id].page;
+        let rendered = entries(page);
+        assert_eq!(rendered.len(), page.doc().blocks.len());
+        let below = rendered.last().unwrap();
+        assert_eq!(below.gap, Gap::Normal);
+        assert!(matches!(below.shown, Shown::Block(_)));
+        let above = &rendered[rendered.len() - 2];
+
+        // The view sends the end of the block above for the upper half.
+        editor(&mut app, id, EditorMsg::PressedAt(above.covers.end));
+        typing(&mut app, id, "!");
+        assert_eq!(page_text(&app, id), format!("{before}!\n\nAfter\n"));
+        // The lower half sends the start of the block below.
+        editor(&mut app, id, EditorMsg::PressedAt(below.covers.start + 1));
+        typing(&mut app, id, "?");
+        assert_eq!(page_text(&app, id), format!("{before}!\n\n?After\n"));
+    }
+}
+
+#[test]
+fn arrows_skip_the_separator_under_a_heading_and_stop_on_an_extra_row() {
+    for gap in ["\n\n", "\n\n\n"] {
+        let (mut app, _f, _, _) = app_with_page(&format!("## Plan{gap}After\n"));
+        let id = open_with_f1(&mut app);
+        click_after(&mut app, id, "Plan");
+        bind(&mut app, id, Bind::Right);
+        if gap.len() == 3 {
+            let page = &app.editors[&id].page;
+            assert!(page.pending().is_some());
+            assert_eq!(page.sel().head, "## Plan\n\n".len());
+            bind(&mut app, id, Bind::Right);
+        }
+        assert_eq!(app.editors[&id].page.region_text(), Some("After"));
+        assert_eq!(app.editors[&id].page.sel().head, "## Plan".len() + gap.len());
+    }
 }
 
 #[test]
@@ -309,6 +337,35 @@ fn source_mode_keeps_the_cursor_and_the_history() {
     assert_eq!(app.editors[&id].page.sel().head, 10);
     press(&mut app, id, "z", Modifiers::CTRL);
     assert_eq!(page_text(&app, id), "# one\n\ntwo\n");
+}
+
+#[test]
+fn compact_and_spaced_boundaries_keep_their_source_and_crlf_on_save() {
+    for gap in ["\n", "\n\n"] {
+        let source = format!("# Plan{gap}After\n");
+        let (mut app, _f, _, path) = app_with_page(&source);
+        let original = format!("\u{feff}{}", source.replace('\n', "\r\n"));
+        std::fs::write(&path, &original).unwrap();
+        let id = open_with_f1(&mut app);
+        assert!(app.editors[&id].page.blank_lines().is_empty());
+        editor(&mut app, id, EditorMsg::Command(EditorCommand::Save));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
+}
+
+#[test]
+fn source_mode_can_delete_a_separator_between_blocks() {
+    let (mut app, _f, _, _) = app_with_page("# Plan\n\nAfter\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "Plan");
+    press(&mut app, id, "/", Modifiers::CTRL);
+    bind(&mut app, id, Bind::Down);
+    bind(&mut app, id, Bind::Delete);
+    assert_eq!(page_text(&app, id), "# Plan\nAfter\n");
+    press(&mut app, id, "/", Modifiers::CTRL);
+    let page = &app.editors[&id].page;
+    assert_eq!(page.doc().blocks.len(), 2);
+    assert!(page.blank_lines().is_empty());
 }
 
 #[test]
@@ -573,8 +630,8 @@ fn enter_at_a_heading_start_keeps_the_caret_in_the_heading() {
 #[test]
 fn an_empty_paragraph_above_a_heading_can_be_entered_and_typed_into() {
     for (source, expected) in [
-        ("## Plan\n", "Intro\n## Plan\n"),
-        ("> ## Plan\n", "> Intro\n> ## Plan\n"),
+        ("## Plan\n", "Intro\n\n## Plan\n"),
+        ("> ## Plan\n", "> Intro\n>\n> ## Plan\n"),
         ("* List\n  ## Plan\n* next\n", "* List\n\n  Intro\n\n  ## Plan\n* next\n"),
     ] {
         let (mut app, _f, _, _) = app_with_page(source);
@@ -605,16 +662,19 @@ fn clicking_an_empty_paragraph_replaces_its_row_with_the_active_editor() {
     bind(&mut app, id, Bind::Up);
     assert_eq!(shown(&app), [row(0), Shown::Active, row(2), row(3), Shown::Block(0)]);
     type_keys(&mut app, id, "Intro");
-    assert_eq!(page_text(&app, id), "\nIntro\n\n\n## Plan\n");
+    assert_eq!(page_text(&app, id), "\nIntro\n\n\n\n## Plan\n");
 }
 
 #[test]
 fn deleting_a_displayed_empty_paragraph_preserves_the_block_separator() {
     use super::super::column::{Shown, entries};
+    use super::super::page::Page;
 
     for (source, expected, previous, next) in [
         ("one\n\n\ntwo\n", "one\n\ntwo\n", "one", "two"),
         ("one\n\n\n\ntwo\n", "one\n\n\ntwo\n", "one", "two"),
+        ("# Plan\n\n\nAfter\n", "# Plan\n\nAfter\n", "Plan", "After"),
+        ("> # Plan\n>\n\nAfter\n", "> # Plan\n\nAfter\n", "Plan", "After"),
         ("> one\n>\n> \t\n> two\n", "> one\n>\n> two\n", "one", "two"),
         (
             "* Item\n\n\n  Paragraph\n\n* next\n* final\n",
@@ -624,9 +684,11 @@ fn deleting_a_displayed_empty_paragraph_preserves_the_block_separator() {
         ),
     ] {
         for key in [Bind::Backspace, Bind::Delete] {
-            let (mut app, _f, _, _) = app_with_page(source);
+            let (mut app, _f, _, path) = app_with_page(source);
             let id = open_with_f1(&mut app);
-            let at = entries(&app.editors[&id].page)
+            let page = &app.editors[&id].page;
+            let containers: Vec<_> = (0..page.doc().blocks.len()).map(|i| page.doc().outer_kinds(i)).collect();
+            let at = entries(page)
                 .iter()
                 .find_map(|entry| match entry.shown {
                     Shown::Blank { at, .. } => Some(at),
@@ -645,6 +707,13 @@ fn deleting_a_displayed_empty_paragraph_preserves_the_block_separator() {
             assert_eq!(page.sel().head, caret);
             let remaining = entries(page).iter().filter(|entry| matches!(entry.shown, Shown::Blank { .. })).count();
             assert_eq!(remaining, usize::from(expected == "one\n\n\ntwo\n"));
+
+            editor(&mut app, id, EditorMsg::Command(EditorCommand::Save));
+            let reopened = Page::open(&path).unwrap();
+            assert_eq!(reopened.text(), expected);
+            assert_eq!(reopened.blank_lines().len(), remaining);
+            let doc = reopened.doc();
+            assert_eq!((0..doc.blocks.len()).map(|i| doc.outer_kinds(i)).collect::<Vec<_>>(), containers);
 
             editor(&mut app, id, EditorMsg::Command(EditorCommand::Undo));
             let page = &app.editors[&id].page;
@@ -804,6 +873,8 @@ fn enter_in_blank_rows_adds_one_line_per_edit_and_saves_them() {
     for (source, expected, block, first, last) in [
         ("one", "one\n\n\n\n", "one", 4, 6),
         ("one\n\ntwo\n", "one\n\n\n\n\ntwo\n", "one", 5, 7),
+        ("## Plan\nAfter\n", "## Plan\n\n\n\n\nAfter\n", "Plan", 9, 11),
+        ("## Plan\n\nAfter\n", "## Plan\n\n\n\n\nAfter\n", "Plan", 9, 11),
         ("## Plan\n", "## Plan\n\n\n\n", "Plan", 8, 10),
     ] {
         let (mut app, _f, _, path) = app_with_page(source);
@@ -876,12 +947,15 @@ fn typing_on_a_blank_row_keeps_the_other_rows_and_markdown_structure() {
         ("one\n\n\n\ntwo\n", 5, "one\n\nX\n\n\ntwo\n"),
         ("one\n\n\n\ntwo\n", 6, "one\n\n\nX\n\ntwo\n"),
         ("\n\n---\n", 1, "\nX\n\n---\n"),
-        ("one\n\n```\ncode\n```\n", 4, "one\n\nX\n```\ncode\n```\n"),
+        ("one\n\n\n```\ncode\n```\n", 5, "one\n\nX\n\n```\ncode\n```\n"),
     ] {
         let (mut app, _f, _, _) = app_with_page(source);
         let id = open_with_f1(&mut app);
         editor(&mut app, id, EditorMsg::PressedAt(row));
         type_keys(&mut app, id, "X");
         assert_eq!(page_text(&app, id), expected);
+        editor(&mut app, id, EditorMsg::Command(EditorCommand::Undo));
+        assert_eq!(page_text(&app, id), source);
+        assert_eq!(app.editors[&id].page.sel().head, row);
     }
 }
