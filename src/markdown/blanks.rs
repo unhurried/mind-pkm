@@ -81,14 +81,64 @@ fn blank_rows(doc: &Document, before: usize, list_separator: bool) -> (Vec<Blank
             rows.push(BlankLine { range: start..at, at: start + prefix, before, outer });
         }
     }
-    if let (Some(previous), Some(next)) = (previous, next)
-        && let Some((separator, _)) = rows.iter().enumerate().min_by_key(|(_, row)| row.outer.len())
-        && (list_separator || needs_separator(doc, previous, next, bounds))
-    {
-        let reserved = rows.remove(separator).range;
-        return (rows, Some(reserved));
+    let reserved = previous
+        .zip(next)
+        .and_then(|(previous, next)| reserve_separator(doc, previous, next, bounds, list_separator, &mut rows));
+    (rows, reserved)
+}
+
+fn reserve_separator(
+    doc: &Document,
+    previous: &Block,
+    next: &Block,
+    bounds: Range<usize>,
+    list_separator: bool,
+    rows: &mut Vec<BlankLine>,
+) -> Option<Range<usize>> {
+    let first = rows.first()?;
+    let outer = shared_outer(&previous.outer, &next.outer);
+    let separator = |lines: &[BlankLine]| {
+        // Prefer the shared container. The first block of a list item is
+        // represented by the item itself, so its separator may be deeper.
+        lines.iter().position(|row| row.outer == outer).or_else(|| {
+            list_separator.then_some(())?;
+            lines.iter().position(|row| {
+                row.outer.starts_with(outer)
+                    && row.outer[outer.len()..]
+                        .iter()
+                        .all(|&i| matches!(doc.containers[i].kind, ContainerKind::Item { .. }))
+            })
+        })
+    };
+    let keeps_blocks = |range| keeps_structure(doc, &Document::parse(&splice(&doc.text, range, "")));
+    let prefix = |row: &BlankLine| doc.text[row.range.clone()].trim_end_matches([' ', '\t', '\n']);
+    let first_prefix = prefix(first);
+    let mixed_prefixes = rows.iter().any(|row| prefix(row) != first_prefix);
+    let beside_indented_code = matches!(next.kind, BlockKind::Code { fenced: false, .. })
+        && rows.iter().any(|row| {
+            let content = &doc.text[row.at..row.range.end];
+            content.starts_with("    ") || content.contains('\t')
+        });
+
+    if rows.len() > 1 && (mixed_prefixes || beside_indented_code) {
+        // Mixed prefixes or indentation can change which block owns a
+        // retained line. Check the actual edits in their list and quote context.
+        let (editable, mut required): (Vec<_>, Vec<_>) =
+            std::mem::take(rows).into_iter().partition(|row| keeps_blocks(row.range.clone()));
+        *rows = editable;
+        if let Some(i) = separator(&required) {
+            return Some(required.swap_remove(i).range);
+        }
+        if !required.is_empty() {
+            return separator(rows).map(|i| rows.remove(i).range).or_else(|| Some(required.swap_remove(0).range));
+        }
     }
-    (rows, None)
+    let standard = separator(rows).or_else(|| {
+        // Without a blank line at the shared level, a marked line can still
+        // be needed, for example to stop a quote's lazy continuation.
+        (rows.iter().map(|row| row.range.len()).sum::<usize>() == bounds.len() && !keeps_blocks(bounds)).then_some(0)
+    });
+    standard.map(|i| rows.remove(i).range)
 }
 
 pub(crate) fn rows(doc: &Document) -> Vec<BlankLine> {
@@ -100,31 +150,21 @@ pub(crate) fn rows(doc: &Document) -> Vec<BlankLine> {
         .collect()
 }
 
-fn needs_separator(doc: &Document, previous: &Block, next: &Block, gap: Range<usize>) -> bool {
-    // Most pages consist of ordinary paragraphs. Joining two such paragraphs
-    // in the same container always changes their boundary.
-    if previous.kind == BlockKind::Paragraph && next.kind == BlockKind::Paragraph && previous.outer == next.outer {
-        return true;
-    }
-    if next.kind == BlockKind::Paragraph
-        && (matches!(previous.kind, BlockKind::ListItem(_))
-            || previous.outer.iter().any(|&i| matches!(doc.containers[i].kind, ContainerKind::Item { .. })))
-        && (previous.outer != next.outer || matches!(previous.kind, BlockKind::ListItem(_)))
-    {
-        return true;
-    }
+fn shared_outer<'a>(left: &'a [usize], right: &[usize]) -> &'a [usize] {
+    &left[..left.iter().zip(right).take_while(|(a, b)| a == b).count()]
+}
 
-    // Try adjacency in the original parse context shared by the two blocks.
-    // Compare source boundaries too, so a change in block ownership or consumed
-    // content is detected even if the number and kind of blocks stay the same.
-    let start = line_range(&doc.text, previous.range.start).start;
-    let end = line_range(&doc.text, next.range.end).end;
-    let shared = previous.outer.iter().zip(&next.outer).take_while(|(a, b)| a == b).count();
-    let kinds = previous.outer[..shared].iter().map(|&i| doc.containers[i].kind);
-    let left = without_prefixes(&doc.text[start..gap.start], kinds.clone());
-    let right = without_prefixes(&doc.text[gap.end..end], kinds.clone());
-    let between = without_prefixes(&doc.text[gap], kinds);
-    boundary_changes(&left, &between, &right)
+fn keeps_structure(old: &Document, new: &Document) -> bool {
+    old.containers.len() == new.containers.len()
+        && old.lists.len() == new.lists.len()
+        && super::lists::same_blocks(old, new)
+        && old.blocks.iter().zip(&new.blocks).all(|(old, new)| {
+            old.outer == new.outer
+                && match (&old.kind, &new.kind) {
+                    (BlockKind::ListItem(old), BlockKind::ListItem(new)) => old.loose == new.loose,
+                    _ => true,
+                }
+        })
 }
 
 fn without_prefixes(text: &str, kinds: impl Iterator<Item = ContainerKind> + Clone) -> String {
@@ -171,7 +211,10 @@ impl BlankLine {
         let (_, reserved) = blank_rows(doc, self.before, list_separator);
         let is_missing = |above| reserved.as_ref().is_none_or(|r| (r.end <= self.range.start) != above);
         let needs = |block: &Block, above| {
-            let depth = self.outer.iter().zip(&block.outer).take_while(|(a, b)| a == b).count();
+            let depth = shared_outer(&self.outer, &block.outer).len();
+            if depth == self.outer.len() {
+                return true;
+            }
             let source = without_prefixes(&doc.text[block.range.clone()], kinds[..depth].iter().copied());
             let typed = format!("{}text", container_prefix(&kinds[depth..], false));
             let separator = format!("{}\n", container_prefix(&kinds[depth..], true));
@@ -285,19 +328,68 @@ mod tests {
         assert!(at("a\n").is_empty());
         assert_eq!(at("a\n\n \t"), [2, 3]);
         assert_eq!(at("\na\n\n\n\nb\n"), [0, 4, 5]);
-        assert_eq!(at("a\n\n```\nx\n\n\n```\n\n"), [2, 15]);
-        assert_eq!(at("a\n\n```\nx\n\n\n"), [2]);
-        assert_eq!(at("a\n\n\n| h |\n| --- |\n| c |\n"), [2, 3]);
+        assert_eq!(at("a\n\n```\nx\n\n\n```\n\n"), [15]);
+        assert!(at("a\n\n```\nx\n\n\n").is_empty());
+        assert_eq!(at("a\n\n\n| h |\n| --- |\n| c |\n"), [3]);
         assert_eq!(at("a\n\n\n---\n"), [3]);
+    }
+
+    #[test]
+    fn the_first_blank_line_between_blocks_is_the_separator() {
+        for (before, after) in [
+            ("# Plan\n", "Body\n"),
+            ("Body\n", "# Plan\n"),
+            ("Intro\n", "```\nx\n```\n"),
+            ("```\nx\n```\n", "After\n"),
+            ("Intro\n", "| h |\n| --- |\n| c |\n"),
+            ("Intro\n", "- Item\n"),
+        ] {
+            assert!(at(&format!("{before}\n{after}")).is_empty(), "{before:?} / {after:?}");
+            assert_eq!(at(&format!("{before} \t\n\n{after}")), [before.len() + 3]);
+        }
+        assert!(at("- One\n- Two\n").is_empty());
+        assert!(at("- One\n\n- Two\n").is_empty());
+        assert_eq!(at("- One\n\n\n- Two\n"), [7]);
+    }
+
+    #[test]
+    fn blank_lines_inside_code_yaml_and_math_belong_to_the_block() {
+        for source in [
+            "```\nx\n\ny\n```\n\nAfter\n",
+            "---\ntitle: Plan\n\nowner: Someone\n---\n\nAfter\n",
+            "$$\nx^2\n\n+y\n$$\n\nAfter\n",
+        ] {
+            let doc = Document::parse(source);
+            assert!(doc.blocks[0].kind.is_code(), "{source:?}");
+            assert!(rows(&doc).is_empty(), "{source:?}");
+        }
     }
 
     #[test]
     fn blank_rows_follow_their_actual_container_prefixes() {
         let doc = Document::parse("intro\n\n> one\n>\n>\n> two\n>\n\n\nafter\n");
         let owners: Vec<_> = rows(&doc).iter().map(|line| line.kinds(&doc)).collect();
-        assert_eq!(owners, [vec![], vec![ContainerKind::Quote], vec![ContainerKind::Quote], vec![]]);
+        assert_eq!(owners, [vec![ContainerKind::Quote], vec![ContainerKind::Quote], vec![]]);
         let doc = Document::parse("- a\n\n\n  next\n\n\n- b\n");
         let owners: Vec<_> = rows(&doc).iter().map(|line| line.kinds(&doc)).collect();
         assert_eq!(owners, [vec![ContainerKind::Item { depth: 0, indent: 2 }], vec![]]);
+    }
+
+    #[test]
+    fn a_quote_separator_preserves_the_containers_on_either_side() {
+        assert!(at("> # Plan\n>\n> Body\n").is_empty());
+        assert_eq!(at("> # Plan\n>\n\nAfter\n"), [10]);
+        assert_eq!(at("> # Plan\n>\nAfter\n"), [10]);
+        // The marked line stops After being a lazy continuation of the quote.
+        assert!(at("> Plan\n>\nAfter\n").is_empty());
+        assert_eq!(at("> Plan\n>\n>\nAfter\n"), [10]);
+    }
+
+    #[test]
+    fn a_separator_keeps_a_line_from_moving_into_a_neighboring_block() {
+        // The unindented quote marker keeps the next line outside the list.
+        assert_eq!(at("- One\n>\n  >\n> # Head\n"), [11]);
+        // The unindented blank keeps the preceding tab outside the code body.
+        assert_eq!(at("# Head\n\t\n\n    code\n"), [7]);
     }
 }
