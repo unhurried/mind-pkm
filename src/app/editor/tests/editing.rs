@@ -998,7 +998,7 @@ fn enter_in_blank_rows_adds_one_line_per_edit_and_saves_them() {
             .filter(|e| !matches!(e.shown, Shown::Block(_)))
             .map(|e| e.gap)
             .collect::<Vec<_>>();
-        assert_eq!(gaps, [Gap::Normal, Gap::None, Gap::None]);
+        assert_eq!(gaps, [Gap::Normal; 3]);
         editor(&mut app, id, EditorMsg::Command(EditorCommand::Save));
         let reopened = Page::open(&path).unwrap();
         assert_eq!(reopened.text(), expected);

@@ -982,6 +982,55 @@ fn page_container(b: &mut Bench, shown: &Shown, name: &str) -> Option<Rectangle>
 }
 
 #[test]
+fn typing_in_consecutive_blank_rows_keeps_the_page_layout() {
+    for (source, row) in [
+        ("# Plan\n\n\n\n\nAfter\n", 0),
+        ("# Plan\n\n\n\n\nAfter\n", 1),
+        ("# Plan\n\n\n\n\nAfter\n", 2),
+        ("\n\nAfter\n", 1),
+        ("> Before\n>\n>\n>\n> After\n", 1),
+    ] {
+        let mut b = Bench::with_page(1, source);
+        let editor = b.editor;
+        let blanks = b.app.editors[&editor].page.blank_lines();
+        let count = blanks.len();
+        let at = blanks[row].at;
+        let block_bounds = |b: &mut Bench, start: &str| {
+            let block = block_of(b, start);
+            let shown = b.shown(editor);
+            page_container(b, &shown, &format!("block-{block}")).unwrap()
+        };
+        let after_source = if source.starts_with('>') { "> After" } else { "After" };
+        let following = block_bounds(&mut b, after_source);
+        b.unmeasured(Message::Editor(editor, EditorMsg::PressedAt(at)));
+        let shown = b.shown(editor);
+        let blank = page_container(&mut b, &shown, "active-box").unwrap();
+        let assert_same_line = |before: Rectangle, after: Rectangle| {
+            assert!(
+                (before.y - after.y).abs() < 0.01 && (before.height - after.height).abs() < 0.01,
+                "{source:?}, row {row}: {before:?} changed to {after:?}"
+            );
+        };
+        assert_same_line(following, block_bounds(&mut b, after_source));
+
+        b.unmeasured(Message::Editor(editor, EditorMsg::Live(super::editor::LiveMsg::Insert("Filled".into()))));
+        let shown = b.shown(editor);
+        let typed = page_container(&mut b, &shown, "active-box").unwrap();
+        assert_same_line(blank, typed);
+        assert_same_line(following, block_bounds(&mut b, after_source));
+        assert_eq!(b.app.editors[&editor].page.blank_lines().len(), count - 1);
+
+        let after = block_of(&b, after_source);
+        b.unmeasured(Message::Editor(
+            editor,
+            EditorMsg::PressedAt(b.app.editors[&editor].page.doc().blocks[after].range.start),
+        ));
+        let filled_source = if source.starts_with('>') { "> Filled" } else { "Filled" };
+        assert_same_line(blank, block_bounds(&mut b, filled_source));
+    }
+}
+
+#[test]
 fn clicking_between_table_cells_keeps_the_caret_in_the_table() {
     let mut b = Bench::with_page(
         1,
