@@ -312,7 +312,12 @@ impl Editor {
         // the scrolling to the user.
         let may_reveal = matches!(
             msg,
-            EditorMsg::Action(_) | EditorMsg::Bind(_) | EditorMsg::Key(_) | EditorMsg::Find(_) | EditorMsg::Live(_)
+            EditorMsg::Action(_)
+                | EditorMsg::Bind(_)
+                | EditorMsg::Key(_)
+                | EditorMsg::Find(_)
+                | EditorMsg::Live(_)
+                | EditorMsg::VerticalHit { .. }
         );
         let command = matches!(msg, EditorMsg::Command(_));
         let press = self.source.is_none()
@@ -568,7 +573,8 @@ impl Editor {
             }
             EditorMsg::Dialog(answer) => self.dialog_answered(answer, effects),
             EditorMsg::Find(msg) => self.find_message(msg),
-            EditorMsg::Live(msg) => self.live_message(msg),
+            EditorMsg::Live(msg) => self.live_message(msg, prefs),
+            EditorMsg::VerticalHit { revision, fallback, hit } => self.vertical_hit(revision, fallback, hit),
             EditorMsg::Table(msg) => self.table_message(msg, effects),
             EditorMsg::Assets(msg) => self.assets_message(msg, effects),
             EditorMsg::ExportTo(pdf, out) => self.export_to(pdf, out),

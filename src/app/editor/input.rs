@@ -4,7 +4,7 @@
 //! messages of the widget editing a block in its rendered form.
 
 use super::keys::{self, Bind};
-use super::live_text::LiveMsg;
+use super::live_text::{self, LiveMsg, VerticalHit};
 use super::page::content_sel;
 use super::{Editor, EditorMsg, EditorPrefs, Effect};
 use crate::markdown::edit::{self, Sel};
@@ -194,7 +194,7 @@ impl Editor {
         // The rules work on the source: at the start / end of what a block
         // shows, that is its content's start / end.
         let sel = self.page.rule_sel();
-        let sel = if bind == Bind::Enter
+        let sel = if matches!(bind, Bind::Enter | Bind::Delete)
             && sel.is_empty()
             && matches!(active.kind, BlockKind::Heading(_))
             && active.live().is_some_and(|l| !l.display.text.is_empty() && l.sel.head == l.display.text.len())
@@ -280,7 +280,7 @@ impl Editor {
                     None => self.page.perform(Action::Edit(Edit::Delete)),
                 }
             }
-            Bind::Up | Bind::Down => return self.vertical(bind == Bind::Down),
+            Bind::Up | Bind::Down => return self.vertical(bind == Bind::Down, None, prefs),
             Bind::ShiftUp | Bind::ShiftDown => return self.extend_vertically(bind == Bind::ShiftDown),
             Bind::Left | Bind::Right => return self.horizontal(bind == Bind::Right),
             Bind::ShiftLeft | Bind::ShiftRight => {
@@ -298,7 +298,10 @@ impl Editor {
     }
 
     /// Up / Down: within the region, or into the block before / after it.
-    fn vertical(&mut self, down: bool) -> Task<EditorMsg> {
+    fn vertical(&mut self, down: bool, x: Option<f32>, prefs: &EditorPrefs) -> Task<EditorMsg> {
+        if self.page.active().is_some_and(|a| a.table().is_some()) {
+            return self.table_bind(if down { Bind::Down } else { Bind::Up });
+        }
         let motion = if down { Motion::Down } else { Motion::Up };
         let before = self.page.cursor_token();
         if self.page.pending().is_none() {
@@ -312,7 +315,27 @@ impl Editor {
             match self.page.neighbor(down) {
                 _ if self.page.enter_blank_paragraph(down, ends_container) => {}
                 _ if ends_container => self.page.new_paragraph_after(),
-                Some(b) => self.page.enter_block(b, down, Some(column)),
+                Some(b) => {
+                    self.page.enter_block(b, down, Some(column));
+                    if let Some(x) = x
+                        && let Some(active) = self.page.active().filter(|a| a.table().is_none())
+                    {
+                        let padding = if active.code().is_some() {
+                            // The code box puts its padding outside the text editor.
+                            Some(0.0)
+                        } else if active.content().is_some() {
+                            Some(super::view::region_text_style(&active.kind, prefs.zoom).2)
+                        } else {
+                            None
+                        };
+                        self.page.hide_inline_for_navigation();
+                        let revision = self.page.revision();
+                        let fallback = self.page.sel();
+                        let hit = live_text::hit_vertical_edge(self.id("active"), x, down, padding)
+                            .map(move |hit| EditorMsg::VerticalHit { revision, fallback, hit });
+                        return Task::batch([self.focus(), hit]);
+                    }
+                }
                 // Below the last block, when it is code: a new paragraph.
                 None if down && self.page.pending().is_none() => self.page.new_paragraph_after(),
                 None => {}
@@ -358,7 +381,7 @@ impl Editor {
     }
 
     /// A message of the widget editing the active block in its rendered form.
-    pub(super) fn live_message(&mut self, msg: LiveMsg) -> Task<EditorMsg> {
+    pub(super) fn live_message(&mut self, msg: LiveMsg, prefs: &EditorPrefs) -> Task<EditorMsg> {
         self.menu = None;
         self.select_all_again = false;
         let page = &mut self.page;
@@ -371,6 +394,7 @@ impl Editor {
                 }
                 page.live_move_to(at, select);
             }
+            LiveMsg::VerticalEdge { down, x } => return self.vertical(down, Some(x), prefs),
             LiveMsg::SelectWord(at) => page.live_select_word(at),
             LiveMsg::SelectAll => page.live_select_shown(None),
             LiveMsg::Motion { motion, select } => {
@@ -385,5 +409,19 @@ impl Editor {
         // An edit can put the block elsewhere among the widgets (a new
         // paragraph getting its text): the focus follows it.
         self.focus()
+    }
+
+    pub(super) fn vertical_hit(&mut self, revision: u64, fallback: Sel, hit: VerticalHit) -> Task<EditorMsg> {
+        if self.page.revision() == revision
+            && self.page.sel() == fallback
+            && self.source.is_none()
+            && self.dialogs.is_empty()
+        {
+            match hit {
+                VerticalHit::Live(at) => self.page.live_move_to(at, false),
+                VerticalHit::Source(point) => self.page.perform(Action::Click(point)),
+            }
+        }
+        Task::none()
     }
 }

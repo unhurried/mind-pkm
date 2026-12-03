@@ -244,7 +244,9 @@ impl Editor {
                     self.page.go_to_cell_at((r + 1, c), false);
                 } else if !down && r > 0 {
                     self.page.go_to_cell_at((r - 1, c), true);
-                } else if let Some(b) = self.page.neighbor(down) {
+                } else if !self.page.enter_blank_paragraph(down, false)
+                    && let Some(b) = self.page.neighbor(down)
+                {
                     self.page.enter_block(b, down, None);
                 }
             }
@@ -265,7 +267,9 @@ impl Editor {
                     match next {
                         Some(cell) => self.page.go_to_cell_at(cell, !right),
                         None => {
-                            if let Some(b) = self.page.neighbor(right) {
+                            if !self.page.enter_blank_paragraph(right, false)
+                                && let Some(b) = self.page.neighbor(right)
+                            {
                                 self.page.enter_block(b, right, None);
                             }
                         }

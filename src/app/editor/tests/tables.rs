@@ -16,6 +16,30 @@ fn rows(app: &App, id: window::Id) -> Vec<Vec<String>> {
     table_of(app, id).rows
 }
 
+#[test]
+fn arrows_out_of_a_table_enter_the_adjacent_editable_blank_row() {
+    let source = format!("before\n\n\n\n{TABLE}\n\n\nafter\n");
+    let (mut app, _f, _, _) = app_with_page(&source);
+    let id = open_with_f1(&mut app);
+    let edges = [
+        (Bind::Up, (0, 0), true, 1),
+        (Bind::Left, (0, 0), false, 1),
+        (Bind::Down, (2, 1), true, 2),
+        (Bind::Right, (2, 1), true, 2),
+    ];
+    for (key, (row, column), at_end, blank) in edges {
+        editor(&mut app, id, EditorMsg::TableCellPressed(1, row, column));
+        if !at_end {
+            live(&mut app, id, LiveMsg::MoveTo { at: 0, select: false });
+        }
+        editor(&mut app, id, EditorMsg::Bind(key.clone()));
+        let page = &app.editors[&id].page;
+        assert!(page.pending().is_some(), "{key:?}");
+        assert_eq!(page.sel().head, page.blank_lines()[blank].at, "{key:?}");
+        assert_eq!(page.text(), source);
+    }
+}
+
 fn named(app: &mut App, id: window::Id, key: Named, modifiers: Modifiers) {
     send(app, Message::Window(id, WindowEvent::Key(key_event(Key::Named(key), modifiers))));
 }

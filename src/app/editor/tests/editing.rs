@@ -369,6 +369,36 @@ fn source_mode_can_delete_a_separator_between_blocks() {
 }
 
 #[test]
+fn delete_at_the_displayed_end_of_a_heading_joins_its_next_paragraph() {
+    for (heading, joined) in [("## Plan ##", "## PlanNext ##"), ("Plan\n====", "PlanNext\n====")] {
+        let source = format!("{heading}\n\nNext\n");
+        let (mut app, _f, _, _) = app_with_page(&source);
+        let id = open_with_f1(&mut app);
+        click_after(&mut app, id, "Plan");
+        bind(&mut app, id, Bind::Delete);
+        assert_eq!(page_text(&app, id), format!("{joined}\n"));
+        assert_eq!(app.editors[&id].page.sel().head, joined.find("Next").unwrap());
+        editor(&mut app, id, EditorMsg::Command(EditorCommand::Undo));
+        assert_eq!(page_text(&app, id), source);
+    }
+}
+
+#[test]
+fn vertical_moves_use_displayed_columns_and_the_code_body() {
+    let source = "[Mirror](long-address.md) plain text here\n\nMirror plain text here\n\n```rust\nabcdef\nuvwxyz\n```\n\nAfter code\n";
+    let (mut app, _f, _, _) = app_with_page(source);
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, ") plain");
+    bind(&mut app, id, Bind::Down);
+    assert_eq!(app.editors[&id].page.sel().head, source.find("\n\nMirror plain").unwrap() + "\n\nMirror plain".len());
+    bind(&mut app, id, Bind::Up);
+    assert_eq!(app.editors[&id].page.sel().head, source.find(") plain").unwrap() + ") plain".len());
+    click_after(&mut app, id, "Aft");
+    bind(&mut app, id, Bind::Up);
+    assert_eq!(app.editors[&id].page.sel().head, source.find("uvw").unwrap() + "uvw".len());
+}
+
+#[test]
 fn counting_a_selection() {
     let (mut app, _f, _, _) = app_with_page("**two words** and 日本語\n");
     let id = open_with_f1(&mut app);

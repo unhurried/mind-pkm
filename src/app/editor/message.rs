@@ -3,9 +3,11 @@
 //! asks of the application (`Effect`).
 
 use super::clipboard::ClipboardContent;
+use super::live_text::VerticalHit;
 use super::view::HitInfo;
 use super::{AssetsMsg, Bind, EditorCommand, EditorPrefs, FindMsg, LiveMsg, TableMsg};
 use crate::app::scroll_watch::Visible;
+use crate::markdown::edit::Sel;
 use iced::keyboard;
 use iced::widget::text_editor::Action;
 use iced::{Point, Size};
@@ -85,6 +87,12 @@ pub enum EditorMsg {
     Assets(AssetsMsg),
     /// From the widget editing a block in its rendered form.
     Live(LiveMsg),
+    /// The laid-out destination of a cross-block vertical move.
+    VerticalHit {
+        revision: u64,
+        fallback: Sel,
+        hit: VerticalHit,
+    },
     /// Where to export to (as PDF when `true`), as chosen in the save dialog.
     ExportTo(bool, Option<PathBuf>),
     /// The file dialog of File → Open... closed: the chosen file, unless it was cancelled.
