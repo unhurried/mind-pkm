@@ -24,6 +24,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The table being edited, cell by cell, while the cursor is in it.
 #[derive(Debug, Clone)]
@@ -597,6 +598,10 @@ impl Page {
 
     /// What the live region shows, after the text or the cursor changed.
     fn refresh_live(&mut self) {
+        self.refresh_live_at(self.sel.head);
+    }
+
+    fn refresh_live_at(&mut self, reveal_at: usize) {
         let Some(a) = &mut self.active else { return };
         let (live, cell) = match &mut a.mode {
             Mode::Live(live) => (live, None),
@@ -610,7 +615,7 @@ impl Page {
             (Display::empty(a.region.start), self.sel)
         } else {
             let Some(block) = self.doc.blocks.iter().position(|b| b.range.start == a.region.start) else { return };
-            (Display::new(&self.doc, self.doc.block_events(block), a.region.clone(), self.sel.head), self.sel)
+            (Display::new(&self.doc, self.doc.block_events(block), a.region.clone(), reveal_at), self.sel)
         };
         live.sel = Sel { anchor: display.to_shown(sel.anchor), head: display.to_shown(sel.head) };
         live.display = display;
@@ -1443,27 +1448,51 @@ impl Page {
         true
     }
 
-    /// The cursor's column on its line within the active region.
+    /// The column in the editor's text, for navigation without widget geometry.
     pub fn column(&self) -> usize {
-        let line_start = self.text[..self.sel.head].rfind('\n').map_or(0, |i| i + 1);
-        self.text[line_start..self.sel.head].chars().count()
+        if let Some(live) = self.live() {
+            let before = &live.display.text[..live.sel.head];
+            before.rsplit('\n').next().unwrap_or_default().graphemes(true).count()
+        } else if let Some(content) = self.active.as_ref().and_then(Active::content) {
+            let p = content.cursor().position;
+            content.line(p.line).map_or(0, |line| line.text[..p.column].graphemes(true).count())
+        } else {
+            0
+        }
     }
 
     /// Moves into block `index`: at its first line (`at_start`) or last line,
-    /// at `column` characters where the line is long enough.
+    /// at `column` displayed graphemes where the line is long enough.
     pub fn enter_block(&mut self, index: usize, at_start: bool, column: Option<usize>) {
         let Some(b) = self.doc.blocks.get(index) else { return };
         let r = b.range.clone();
-        let line = if at_start { edit::line_range(&self.text, r.start) } else { edit::line_range(&self.text, r.end) };
-        let at = match column {
-            Some(col) => {
-                let l = &self.text[line.clone()];
-                line.start + l.char_indices().nth(col).map_or(l.len(), |(i, _)| i)
+        let edge = if at_start { r.start } else { r.end };
+        let at = if let Some(col) = column {
+            let line_at = |text: &str| {
+                let line = edit::line_range(text, if at_start { 0 } else { text.len() });
+                let shown = &text[line.clone()];
+                line.start + shown.grapheme_indices(true).nth(col).map_or(shown.len(), |(i, _)| i)
+            };
+            if live::editable(&self.doc, index) {
+                let shown = Display::new(&self.doc, self.doc.block_events(index), r.clone(), usize::MAX);
+                shown.to_source(line_at(&shown.text))
+            } else if let Some(code) = CodeBody::of(&self.text, &self.doc, index) {
+                code.to_page(line_at(code.text()))
+            } else if b.kind == BlockKind::Table {
+                edge
+            } else {
+                r.start + line_at(&self.text[r])
             }
-            None if at_start => r.start,
-            None => r.end,
+        } else {
+            edge
         };
         self.place(Sel::caret(at));
+    }
+
+    /// Measures the destination as it was rendered before moving the caret
+    /// into it. Inline Markdown at the destination is revealed after the hit.
+    pub fn hide_inline_for_navigation(&mut self) {
+        self.refresh_live_at(usize::MAX);
     }
 
     /// Moves the head of the selected blocks.

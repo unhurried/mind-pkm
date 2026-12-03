@@ -900,7 +900,21 @@ fn enter_block(text: &str, doc: &Document, region: Range<usize>, sel: Sel) -> Op
             } else if c <= content && c < region.end {
                 Some(Edited::pending(text.to_string(), Pending::before(region.start)))
             } else {
-                Some(Edited::new(splice(text, c..c, "\n\n"), c + 2))
+                // A line break at the caret already supplies a newline. Turn
+                // it into the paragraph separator instead of adding a blank row.
+                let split = doc
+                    .block_at(region.start)
+                    .and_then(|block| {
+                        doc.block_events(block).iter().find_map(|(event, range)| {
+                            (matches!(event, pulldown_cmark::Event::SoftBreak | pulldown_cmark::Event::HardBreak)
+                                && range.start <= c
+                                && c <= range.end)
+                                .then(|| range.clone())
+                        })
+                    })
+                    .unwrap_or(c..c);
+                let at = split.start + 2;
+                Some(Edited::new(splice(text, split, "\n\n"), at))
             }
         }
     }
@@ -957,12 +971,27 @@ fn enter_list_item(text: &str, region: Range<usize>, c: usize, item: &ListItem) 
             let check = first.start + task.start + 1;
             edited.replace_range(check..check + 1, " ");
         }
-        let edited = Edited::new(edited, cursor);
-        if matches!(m.kind, MarkerKind::Ordered(..)) && item.number.is_some() {
-            renumber_split_list(edited, starts_item.then_some(first.start))
-        } else {
-            edited
+        let mut edited = Edited::new(edited, cursor);
+        let renumber = matches!(m.kind, MarkerKind::Ordered(..)) && item.number.is_some();
+        if !starts_item && !renumber {
+            return edited;
         }
+        let mut parsed = Document::parse(&edited.text);
+        if starts_item
+            && !parsed.block_at(first.start).is_some_and(|i| {
+                let block = &parsed.blocks[i];
+                block.range.start == first.start && matches!(block.kind, BlockKind::ListItem(_))
+            })
+        {
+            // An empty item cannot interrupt a paragraph. A bare `-` can
+            // even turn that paragraph into a Setext heading.
+            edited.text.insert(first.start, '\n');
+            edited.sel = Sel::caret(edited.sel.head + 1);
+            if renumber {
+                parsed = Document::parse(&edited.text);
+            }
+        }
+        if renumber { renumber_split_list(edited, &parsed) } else { edited }
     };
     let end = if rest_start < region.end {
         rest_start
@@ -975,19 +1004,7 @@ fn enter_list_item(text: &str, region: Range<usize>, c: usize, item: &ListItem) 
 }
 
 /// Writes the displayed numbers of the ordered list that received the split.
-fn renumber_split_list(mut edited: Edited, emptied_item: Option<usize>) -> Edited {
-    let mut doc = Document::parse(&edited.text);
-    // An empty item cannot interrupt a paragraph. Restore the list boundary
-    // before finding the siblings to renumber.
-    if let Some(start) = emptied_item
-        && let Some(block) = doc.block_at(start).map(|i| &doc.blocks[i])
-        && block.range.start < start
-        && block.kind == BlockKind::Paragraph
-    {
-        edited.text.insert(start, '\n');
-        edited.sel = Sel::caret(edited.sel.head + 1);
-        doc = Document::parse(&edited.text);
-    }
+fn renumber_split_list(edited: Edited, doc: &Document) -> Edited {
     let text = &doc.text;
     let line = line_range(text, edited.sel.head);
     let Some(block) = doc.blocks.iter().find(|b| b.range.start == line.start) else { return edited };
@@ -1138,15 +1155,31 @@ pub fn backspace(text: &str, doc: &Document, region: Range<usize>, c: usize) -> 
     let prev = &doc.blocks[before?];
     let kind = region_kind(doc, text, &region);
     if prev.kind.is_text() && kind.is_text() {
-        let from = content_start(text, region.start);
-        let t = splice(text, prev.range.end..from, "");
-        Some(Edited::new(t, prev.range.end))
-    } else if prev.kind == BlockKind::ThematicBreak {
-        let t = splice(text, prev.range.start..region.start, "");
-        Some(Edited::new(t, prev.range.start))
+        Some(join_text_blocks(text, doc, prev.range.clone(), region))
     } else {
         Some(Edited::new(text.to_string(), prev.range.end))
     }
+}
+
+/// Joins at the end of the first block's text. Heading suffixes belong
+/// after the joined text, and the second block's heading syntax goes away.
+fn join_text_blocks(text: &str, doc: &Document, first: Range<usize>, second: Range<usize>) -> Edited {
+    let heading_content = |region: &Range<usize>| {
+        let index = doc.block_at(region.start)?;
+        let block = &doc.blocks[index];
+        (block.range.start == region.start && matches!(block.kind, BlockKind::Heading(_)))
+            .then(|| super::live::Display::new(doc, doc.block_events(index), region.clone(), usize::MAX).content)
+    };
+    let at = heading_content(&first).map_or(first.end, |r| r.end);
+    let content = heading_content(&second).unwrap_or_else(|| content_start(text, second.start)..second.end);
+    if at == first.end && content.end == second.end {
+        return Edited::new(splice(text, at..content.start, ""), at);
+    }
+    let suffix = &text[at..first.end];
+    let body = &text[content];
+    let suffix_at = if suffix.contains('\n') { body.len() } else { body.find('\n').unwrap_or(body.len()) };
+    let insert = format!("{}{suffix}{}", &body[..suffix_at], &body[suffix_at..]);
+    Edited::new(splice(text, at..second.end, &insert), at)
 }
 
 /// Backspace at the start of the text of the list item at `region` (`m`
@@ -1226,8 +1259,7 @@ pub fn delete(text: &str, doc: &Document, region: Range<usize>, c: usize) -> Opt
     let next = &doc.blocks[after?];
     let kind = region_kind(doc, text, &region);
     if next.kind.is_text() && kind.is_text() {
-        let to = content_start(text, next.range.start);
-        Some(Edited::new(splice(text, region.end..to, ""), c))
+        Some(join_text_blocks(text, doc, region, next.range.clone()))
     } else if next.kind == BlockKind::ThematicBreak {
         let end =
             doc.blocks.iter().find(|b| b.range.start > next.range.start).map_or(next.range.end, |b| b.range.start);
@@ -1739,6 +1771,15 @@ mod tests {
     }
 
     #[test]
+    fn enter_at_an_existing_line_break_uses_one_separator() {
+        assert_eq!(enter_at("one\n‸two"), "one\n\n‸two");
+        assert_eq!(enter_at("one‸\ntwo"), "one\n\n‸two");
+        assert_eq!(enter_at("one  \n‸two"), "one\n\n‸two");
+        assert_eq!(enter_at("> one\n> ‸two"), "> one\n>\n> ‸two");
+        assert_eq!(enter_at("- item\n\n  one\n  ‸two"), "- item\n\n  one\n\n  ‸two");
+    }
+
+    #[test]
     fn enter_completes_fences_front_matter_and_tables() {
         assert_eq!(enter_at("```rust‸"), "```rust\n‸\n```");
         assert_eq!(enter_at("text\n\n~~~‸"), "text\n\n~~~\n‸\n~~~");
@@ -1777,6 +1818,18 @@ mod tests {
         assert_eq!(enter_at("- on‸e"), "- on\n- ‸e");
         assert_eq!(enter_at("- a\n  - b‸"), "- a\n  - b\n  - ‸");
         assert_eq!(enter_at("- a\n\n- b‸"), "- a\n\n- b\n\n- ‸");
+    }
+
+    #[test]
+    fn an_empty_first_list_item_does_not_change_the_preceding_paragraph() {
+        for bullet in ['-', '*', '+'] {
+            assert_eq!(
+                enter_at(&format!("before\n{bullet} ‸one\n{bullet} two")),
+                format!("before\n\n{bullet} \n{bullet} ‸one\n{bullet} two")
+            );
+        }
+        assert_eq!(enter_at("> before\n> - ‸one\n> - two"), "> before\n>\n> - \n> - ‸one\n> - two");
+        assert_eq!(enter_at("before\n1. ‸one\n2. two"), "before\n\n1. \n2. ‸one\n3. two");
     }
 
     #[test]
@@ -1990,8 +2043,8 @@ mod tests {
     fn backspace_joins_blocks() {
         assert_eq!(backspace_at("one\n\n‸two").as_deref(), Some("one‸two"));
         assert_eq!(backspace_at("- a\n‸- b").as_deref(), Some("- a‸b"));
-        assert_eq!(backspace_at("a\n\n---\n\n‸b").as_deref(), Some("a\n\n‸b"));
-        // Into a code block: only the cursor moves.
+        // Into a non-text block: only the cursor moves.
+        assert_eq!(backspace_at("a\n\n---\n\n‸b").as_deref(), Some("a\n\n---‸\n\nb"));
         assert_eq!(backspace_at("```\nx\n```\n\n‸b").as_deref(), Some("```\nx\n```‸\n\nb"));
         assert_eq!(backspace_at("‸first"), None);
     }
@@ -2001,6 +2054,16 @@ mod tests {
         assert_eq!(delete_at("one‸\n\n# two").as_deref(), Some("one‸two"));
         assert_eq!(delete_at("o‸ne"), None);
         assert_eq!(delete_at("one‸\n\n***\n\ntwo").as_deref(), Some("one‸\n\ntwo"));
+    }
+
+    #[test]
+    fn joining_text_preserves_the_first_headings_syntax() {
+        assert_eq!(backspace_at("## one ##\n\n‸two").as_deref(), Some("## one‸two ##"));
+        assert_eq!(backspace_at("one\n===\n\n‸two").as_deref(), Some("one‸two\n==="));
+        assert_eq!(backspace_at("## one ##\n\n‸two\nthree").as_deref(), Some("## one‸two ##\nthree"));
+        assert_eq!(backspace_at("> ## one ##\n>\n> ‸two").as_deref(), Some("> ## one‸two ##"));
+        assert_eq!(delete_at("one‸\n\n## two ##").as_deref(), Some("one‸two"));
+        assert_eq!(delete_at("one‸\n\ntwo\n---").as_deref(), Some("one‸two"));
     }
 
     #[test]

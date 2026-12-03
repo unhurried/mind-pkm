@@ -22,7 +22,8 @@ use iced::time::{Duration, Instant};
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
 use iced::widget::text_editor::{Binding, KeyPress, Motion, Status};
 use iced::{
-    Alignment, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, keyboard, window,
+    Alignment, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Task, Theme, keyboard,
+    window,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -42,6 +43,11 @@ pub enum LiveMsg {
     MoveTo {
         at: usize,
         select: bool,
+    },
+    /// Up or Down at the last available visual line in that direction.
+    VerticalEdge {
+        down: bool,
+        x: f32,
     },
     /// A motion that needs no layout (characters, words, the block's ends).
     Motion {
@@ -268,6 +274,56 @@ impl operation::Focusable for State {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaretRect(pub Rectangle);
 
+/// The position nearest the previous block's horizontal caret coordinate.
+#[derive(Debug, Clone, Copy)]
+pub enum VerticalHit {
+    Live(usize),
+    Source(Point),
+}
+
+struct HitVerticalEdge {
+    target: widget::Id,
+    x: f32,
+    down: bool,
+    source_padding: Option<f32>,
+    hit: Option<VerticalHit>,
+}
+
+impl widget::Operation<VerticalHit> for HitVerticalEdge {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation<VerticalHit>)) {
+        operate(self);
+    }
+
+    fn custom(&mut self, id: Option<&widget::Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
+        if id == Some(&self.target)
+            && let Some(state) = state.downcast_mut::<State>()
+        {
+            let line = if self.down { 0 } else { state.flow.lines.len().saturating_sub(1) };
+            let x = self.x - bounds.x;
+            self.hit = Some(VerticalHit::Live(state.flow.hit_line(&state.items, line, x)));
+            state.preferred_x = Some(x);
+        }
+    }
+
+    fn focusable(&mut self, id: Option<&widget::Id>, bounds: Rectangle, _: &mut dyn operation::Focusable) {
+        if id == Some(&self.target)
+            && let Some(padding) = self.source_padding
+        {
+            let x = (self.x - bounds.x - padding).max(0.0);
+            let y = if self.down { 0.0 } else { (bounds.height - 2.0 * padding - 1.0).max(0.0) };
+            self.hit = Some(VerticalHit::Source(Point::new(x, y)));
+        }
+    }
+
+    fn finish(&self) -> operation::Outcome<VerticalHit> {
+        self.hit.map_or(operation::Outcome::None, operation::Outcome::Some)
+    }
+}
+
+pub fn hit_vertical_edge(target: widget::Id, x: f32, down: bool, source_padding: Option<f32>) -> Task<VerticalHit> {
+    widget::operate(HitVerticalEdge { target, x, down, source_padding, hit: None })
+}
+
 fn shape(text: &str, font: Font, size: f32, line_height: f32, shown_start: usize, wrap_address: bool) -> Shaped {
     // Shape addresses as in the rendered view, including at potential breaks
     // inside ligatures. The layout offsets still refer to the original text.
@@ -480,6 +536,7 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
         let state = tree.state.downcast_mut::<State>();
         let mut caret = CaretRect(self.caret_rect(state, layout.bounds().position()));
         operation.custom(Some(&self.id), layout.bounds(), &mut caret);
+        operation.custom(Some(&self.id), layout.bounds(), state);
         operation.focusable(Some(&self.id), layout.bounds(), state);
     }
 
@@ -624,7 +681,7 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
                     if !matches!(binding, Binding::Unfocus) {
                         shell.capture_event();
                     }
-                    self.apply(binding, state, shell);
+                    self.apply(binding, state, shell, bounds.x);
                     if let Some(f) = &mut state.focus {
                         f.updated_at = Instant::now();
                     }
@@ -799,7 +856,7 @@ impl LiveText<'_> {
     }
 
     /// Does what a key binding says.
-    fn apply(&self, binding: Binding<EditorMsg>, state: &mut State, shell: &mut Shell<'_, EditorMsg>) {
+    fn apply(&self, binding: Binding<EditorMsg>, state: &mut State, shell: &mut Shell<'_, EditorMsg>, origin_x: f32) {
         let vertical = |state: &mut State, down: bool| {
             let head = self.sel.1;
             let x = *state.preferred_x.get_or_insert_with(|| state.flow.caret(&state.items, head).x);
@@ -815,8 +872,12 @@ impl LiveText<'_> {
                 match target {
                     Some(at) => shell.publish(live(LiveMsg::MoveTo { at, select })),
                     None => {
-                        state.preferred_x = None;
-                        shell.publish(EditorMsg::Bind(b));
+                        let x = state.preferred_x.take();
+                        shell.publish(if let Some(x) = x.filter(|_| !select) {
+                            live(LiveMsg::VerticalEdge { down, x: origin_x + x })
+                        } else {
+                            EditorMsg::Bind(b)
+                        });
                     }
                 }
             }
@@ -871,7 +932,7 @@ impl LiveText<'_> {
             Binding::Paste => shell.publish(EditorMsg::Command(EditorCommand::Paste)),
             Binding::Sequence(bindings) => {
                 for b in bindings {
-                    self.apply(b, state, shell);
+                    self.apply(b, state, shell, origin_x);
                 }
             }
             Binding::Unfocus => state.focus = None,
