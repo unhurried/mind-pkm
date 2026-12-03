@@ -94,3 +94,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RECOVERY: ${{ github.event_name == 'workflow_dispatch' }}
         run: python workflow/.github/scripts/release.py publish
+
+  release-please:
+    # The release job creates the tag used as the baseline for the next version.
+    needs: release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: googleapis/release-please-action@v4
