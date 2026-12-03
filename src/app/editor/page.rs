@@ -776,11 +776,7 @@ impl Page {
                 let (new, cursor) = replace_shown(&raw, &live.display, shown, state.cell_sel.head, &cell_text(insert));
                 state.table.rows[state.cell.0][state.cell.1] = new;
                 state.cell_sel = Sel::caret(cursor);
-                let source = table_source(&state.table, &self.doc, a.region.start);
-                self.text = edit::splice(&self.text, a.region.clone(), &source);
-                a.region.end = a.region.start + source.len();
-                self.reparse();
-                self.sync_cell_sel();
+                self.apply_table_source();
                 self.record(before, typed);
                 return;
             }
@@ -1023,15 +1019,15 @@ impl Page {
             Action::Edit(Edit::Insert(c)) => Some(*c),
             _ => None,
         };
-        let before = Snapshot { text: self.text.clone(), sel: self.sel };
         content.perform(action);
         let new = content.text();
+        let local = content_sel(content, &new);
         if !is_edit {
-            let local = content_sel(content, &new);
             self.sel = Sel { anchor: local.anchor + active.region.start, head: local.head + active.region.start };
             self.history.break_typing();
             return;
         }
+        let before = Snapshot { text: self.text.clone(), sel: self.sel };
         self.tentative = None;
         if let Some(pending) = &self.pending {
             if new.is_empty() {
@@ -1046,11 +1042,9 @@ impl Page {
             active.region.end = active.region.start + new.len();
         }
         active.kind = own_kind(&new);
-        let local = content_sel(content, &new);
         self.sel = Sel { anchor: local.anchor + active.region.start, head: local.head + active.region.start };
         self.reparse();
-        self.history.record(before, typed.map(|c| (c, self.sel.head.saturating_sub(c.len_utf8()))), Instant::now());
-        self.untidy = true;
+        self.record(before, typed);
     }
 
     /// An action of the text editor holding the code of the code block being edited.
@@ -1062,7 +1056,6 @@ impl Page {
             Action::Edit(Edit::Insert(c)) => Some(*c),
             _ => None,
         };
-        let before = Snapshot { text: self.text.clone(), sel: self.sel };
         content.perform(action);
         let new = content.text();
         let local = content_sel(content, &new);
@@ -1071,6 +1064,7 @@ impl Page {
             self.history.break_typing();
             return;
         }
+        let before = Snapshot { text: self.text.clone(), sel: self.sel };
         let (text, map) = code.replace(&self.text, &new);
         let start = active.region.start;
         self.sel = Sel { anchor: map(local.anchor), head: map(local.head) };
@@ -1092,8 +1086,7 @@ impl Page {
                 self.place(self.sel);
             }
         }
-        self.history.record(before, typed.map(|c| (c, self.sel.head.saturating_sub(c.len_utf8()))), Instant::now());
-        self.untidy = true;
+        self.record(before, typed);
     }
 
     /// Changes the language (the info string) of the code block being edited.
@@ -1164,12 +1157,18 @@ impl Page {
         } else {
             Sel::default()
         };
-        let source = table_source(&state.table, &self.doc, active.region.start);
-        self.text = edit::splice(&self.text, active.region.clone(), &source);
-        active.region.end = active.region.start + source.len();
+        self.apply_table_source();
+        self.history.record(before, None, Instant::now());
+    }
+
+    /// Writes the edited table back to the page and maps its cell selection to the new source.
+    fn apply_table_source(&mut self) {
+        let Some(Active { mode: Mode::Table(state, _), region, .. }) = &mut self.active else { return };
+        let source = table_source(&state.table, &self.doc, region.start);
+        self.text = edit::splice(&self.text, region.clone(), &source);
+        region.end = region.start + source.len();
         self.reparse();
         self.sync_cell_sel();
-        self.history.record(before, None, Instant::now());
     }
 
     /// Moves to another cell of the table being edited, selecting its text.
@@ -1548,6 +1547,26 @@ mod tests {
         assert!(p.undo());
         assert_eq!(p.text, "one\n\ntwo\n");
         assert!(!p.is_dirty());
+    }
+
+    #[test]
+    fn cursor_motion_breaks_grouped_typing_in_code_and_source_blocks() {
+        for source in ["```\nx\n```\n", "---\ntitle: x\n---\n"] {
+            let mut p = page(source);
+            let start = source.find('x').unwrap() + 1;
+            p.place(Sel::caret(start));
+            typing(&mut p, "日本");
+            p.perform(Action::Move(Motion::Left));
+            p.perform(Action::Move(Motion::Right));
+            typing(&mut p, "語");
+            assert_eq!(p.text(), source.replace('x', "x日本語"));
+            assert!(p.undo());
+            assert_eq!(p.text(), source.replace('x', "x日本"));
+            assert_eq!(p.sel(), Sel::caret(start + "日本".len()));
+            assert!(p.undo());
+            assert_eq!(p.text(), source);
+            assert_eq!(p.sel(), Sel::caret(start));
+        }
     }
 
     #[test]
