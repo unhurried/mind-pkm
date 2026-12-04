@@ -9,6 +9,20 @@ fn command(app: &mut App, id: window::Id, c: EditorCommand) {
 }
 
 #[test]
+fn deleting_a_selected_nested_item_preserves_the_following_indent() {
+    for key in [Named::Delete, Named::Backspace] {
+        let original = "* parent\n  * first\n  * middle\n  * last\n* next\n";
+        let (mut app, _f, _, _) = app_with_page(original);
+        let id = open_with_f1(&mut app);
+        app.editors.get_mut(&id).unwrap().page.select_blocks(2, 2);
+        send(&mut app, Message::Window(id, WindowEvent::Key(key_event(Key::Named(key), Modifiers::empty()))));
+        assert_eq!(page_text(&app, id), "* parent\n  * first\n  * last\n* next\n");
+        command(&mut app, id, EditorCommand::Undo);
+        assert_eq!(page_text(&app, id), original);
+    }
+}
+
+#[test]
 fn enter_writes_a_mixed_list_in_one_form() {
     let (mut app, _f, _, _) = app_with_page("* a\n\n* b\n* c\n");
     let id = open_with_f1(&mut app);

@@ -186,7 +186,10 @@ impl Editor {
             (format!("{}{end}", &text[..before]), before)
         } else {
             // The blank lines after the blocks go with them.
-            let end = range.end + (text.len() - range.end - text[range.end..].trim_start().len());
+            let after = &text[range.end..];
+            let whitespace = &after[..after.len() - after.trim_start().len()];
+            // Keep the indentation of the next block; only consume complete lines.
+            let end = range.end + whitespace.rfind('\n').map_or(0, |i| i + 1);
             (edit::splice(text, range.start..end, ""), range.start)
         };
         self.page.deselect_blocks();
