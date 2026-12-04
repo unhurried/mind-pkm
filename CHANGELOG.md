@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.34.2](https://github.com/unhurried/mind-pkm/compare/v0.34.1...v0.34.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **ci:** sync release pull request labels after publishing ([7d4694c](https://github.com/unhurried/mind-pkm/commit/7d4694c8cf3e3f738a4db140d843a9303183d9bb))
+* **editor:** stabilize vertical caret movement in page view ([6af9f9d](https://github.com/unhurried/mind-pkm/commit/6af9f9d47ff9e6fd982c26c6cd8979c45fbfe3d4))
+
 ## [0.34.1](https://github.com/unhurried/mind-pkm/compare/v0.34.0...v0.34.1) (2026-12-04)
 
 
