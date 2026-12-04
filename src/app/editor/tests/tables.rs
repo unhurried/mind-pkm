@@ -17,6 +17,39 @@ fn rows(app: &App, id: window::Id) -> Vec<Vec<String>> {
 }
 
 #[test]
+fn enter_completes_a_header_typed_in_a_top_level_paragraph() {
+    let (mut app, _f, _, _) = app_with_page("Intro\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "Intro");
+    editor(&mut app, id, EditorMsg::Bind(Bind::Enter));
+    type_keys(&mut app, id, "| A | B |");
+    editor(&mut app, id, EditorMsg::Bind(Bind::Enter));
+    assert_eq!(cell(&app, id), (1, 0));
+    type_keys(&mut app, id, "X");
+    assert_eq!(page_text(&app, id), "Intro\n\n| A   | B   |\n| --- | --- |\n| X   |     |\n");
+}
+
+#[test]
+fn arrows_past_the_final_table_start_a_paragraph_when_typed_into() {
+    for (key, source, expected) in [
+        (Bind::Down, "| H |\n| --- |\n| C |", "| H |\n| --- |\n| C |\n\nX"),
+        (Bind::Right, "| H |\n| --- |\n| C |\n", "| H |\n| --- |\n| C |\n\nX\n"),
+        (Bind::Down, "- item\n  | H |\n  | --- |\n  | C |\n", "- item\n  | H |\n  | --- |\n  | C |\n\n  X\n"),
+    ] {
+        let (mut app, _f, _, _) = app_with_page(source);
+        let id = open_with_f1(&mut app);
+        click_after(&mut app, id, "C");
+        editor(&mut app, id, EditorMsg::Bind(key));
+        assert!(app.editors[&id].page.pending().is_some());
+        assert_eq!(page_text(&app, id), source);
+        type_keys(&mut app, id, "X");
+        assert_eq!(page_text(&app, id), expected);
+        editor(&mut app, id, EditorMsg::Command(EditorCommand::Undo));
+        assert_eq!(page_text(&app, id), source);
+    }
+}
+
+#[test]
 fn arrows_out_of_a_table_enter_the_adjacent_editable_blank_row() {
     let source = format!("before\n\n\n\n{TABLE}\n\n\nafter\n");
     let (mut app, _f, _, _) = app_with_page(&source);

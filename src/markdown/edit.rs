@@ -765,9 +765,9 @@ fn fence_opening(line: &str) -> Option<&str> {
 }
 
 /// A table header row: `| a | b |`.
-fn is_table_header(line: &str) -> bool {
+pub(crate) fn is_table_header(line: &str) -> bool {
     let t = line.trim();
-    t.len() >= 3 && t.starts_with('|') && t.ends_with('|') && !t.ends_with("\\|")
+    t.len() >= 3 && !line.contains('\n') && t.starts_with('|') && t.ends_with('|') && !t.ends_with("\\|")
 }
 
 /// The number of cells of a table row.
@@ -1272,21 +1272,9 @@ pub fn delete(text: &str, doc: &Document, region: Range<usize>, c: usize) -> Opt
 /// Tab or Shift+Tab while editing a block in the rendered page.
 pub fn indent(text: &str, doc: &Document, region: Range<usize>, sel: Sel, outdent: bool) -> Option<Edited> {
     let block = doc.block_at(region.start)?;
-    if let BlockKind::ListItem(item) = &doc.blocks[block].kind {
-        let first_child = (!outdent && sel.is_empty())
-            .then(|| {
-                doc.blocks[block + 1..].iter().take_while(|b| b.range.start < item.subtree_end).find(|b| {
-                    b.outer == doc.blocks[block].outer
-                        && matches!(&b.kind, BlockKind::ListItem(i) if i.depth == item.depth + 1)
-                })
-            })
-            .flatten();
-        let edited = if let Some(child) = first_child {
-            indent_first_child(text, doc, child.range.clone(), sel)
-        } else {
-            shift_list_items(text, doc, block, block, sel, outdent, true)
-        };
-        return edited.or_else(|| Some(Edited { text: text.to_string(), sel, pending: None }));
+    if matches!(doc.blocks[block].kind, BlockKind::ListItem(_)) {
+        return shift_list_items(text, doc, block, block, sel, outdent, true)
+            .or_else(|| Some(Edited { text: text.to_string(), sel, pending: None }));
     }
     match region_kind(doc, text, &region) {
         BlockKind::Code { .. } | BlockKind::Math | BlockKind::Html | BlockKind::FrontMatter => {
@@ -1294,16 +1282,6 @@ pub fn indent(text: &str, doc: &Document, region: Range<usize>, sel: Sel, outden
         }
         _ => None,
     }
-}
-
-/// The first child has no preceding sibling. Place it after the next
-/// sibling and nest it there, as one edit with the caret still in the parent.
-fn indent_first_child(text: &str, doc: &Document, child: Range<usize>, sel: Sel) -> Option<Edited> {
-    let caret = Sel::caret(child.start);
-    let reordered = nested(text, doc, child, caret, |t, d, r, s| move_item(t, d, r, s, true))?;
-    let reordered_doc = Document::parse(&reordered.text);
-    let child = reordered_doc.block_at(reordered.sel.head)?;
-    shift_list_items(&reordered.text, &reordered_doc, child, child, sel, false, true)
 }
 
 const CODE_INDENT: &str = "    ";
@@ -2067,10 +2045,14 @@ mod tests {
     }
 
     #[test]
-    fn tab_nests_the_first_child_under_its_next_sibling() {
-        assert_eq!(tab_at("- a\n- b‸\n  - c\n  - d", false), "- a\n- b‸\n  - d\n    - c");
-        assert_eq!(tab_at("> - a\n> - b‸\n>   - c\n>   - d\n> - e", false), "> - a\n> - b‸\n>   - d\n>     - c\n> - e");
-        assert_eq!(tab_at("- a\n- b‸\n  - c\n- d", false), "- a\n- b‸\n  - c\n- d");
+    fn tab_nests_the_active_item_with_its_children() {
+        assert_eq!(tab_at("- a\n- b‸\n  - c\n  - d", false), "- a\n  - b‸\n    - c\n    - d");
+        assert_eq!(
+            tab_at("> - a\n> - b‸\n>   - c\n>   - d\n> - e", false),
+            "> - a\n>   - b‸\n>     - c\n>     - d\n> - e"
+        );
+        assert_eq!(tab_at("- a\n- b‸\n  - c\n- d", false), "- a\n  - b‸\n    - c\n- d");
+        assert_eq!(tab_at("- a‸\n  - b\n  - c", false), "- a‸\n  - b\n  - c");
     }
 
     #[test]

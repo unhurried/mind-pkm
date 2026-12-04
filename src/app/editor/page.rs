@@ -1124,10 +1124,10 @@ impl Page {
         !self.neighbor(true).is_some_and(|n| self.doc.blocks[n].outer.contains(&innermost))
     }
 
-    /// A new paragraph after the block being edited (shown as source or code).
+    /// An unwritten paragraph after a table, code block or block edited as source.
     pub fn new_paragraph_after(&mut self) {
         let Some(a) = &self.active else { return };
-        if matches!(a.mode, Mode::Live(_) | Mode::Table(..)) {
+        if matches!(a.mode, Mode::Live(_)) {
             return;
         }
         let at = a.region.end;
@@ -1421,7 +1421,10 @@ impl Page {
                 self.set_text(text, Sel::caret(at));
                 return true;
             }
-            if block.outer.is_empty() && matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_)) {
+            if block.outer.is_empty()
+                && matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_))
+                && !edit::is_table_header(self.doc.source(index))
+            {
                 return self.add_blank_beside(index, false, false);
             }
         }

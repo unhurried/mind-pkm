@@ -207,16 +207,16 @@ fn backspace_in_an_empty_task_item_makes_a_paragraph_at_once() {
 }
 
 #[test]
-fn tab_at_a_parent_indents_its_first_child() {
+fn tab_at_a_parent_indents_its_subtree() {
     let original = "* aaa\n* bbb\n  * ccc\n  * ddd\n";
     let (mut app, _f, _, _) = app_with_page(original);
     let id = open_with_f1(&mut app);
     click_after(&mut app, id, "bb");
     editor(&mut app, id, EditorMsg::Bind(Bind::Tab));
-    assert_eq!(page_text(&app, id), "* aaa\n* bbb\n  * ddd\n    * ccc\n");
+    assert_eq!(page_text(&app, id), "* aaa\n  * bbb\n    * ccc\n    * ddd\n");
     let page = &app.editors[&id].page;
     assert_eq!(page.sel().head, page.text().find("bbb").unwrap() + 2);
-    assert_eq!(page.region_text(), Some("* bbb"));
+    assert_eq!(page.region_text(), Some("  * bbb"));
 
     command(&mut app, id, EditorCommand::Undo);
     assert_eq!(page_text(&app, id), original);
@@ -310,7 +310,7 @@ fn tab_preserves_task_checkboxes_with_and_without_a_selection() {
     let id = open_with_f1(&mut app);
     click_after(&mut app, id, "bbb");
     editor(&mut app, id, EditorMsg::Bind(Bind::Tab));
-    assert_eq!(page_text(&app, id), "- [ ] aaa\n- [x] bbb\n  - [ ] ddd\n    - [x] ccc\n");
+    assert_eq!(page_text(&app, id), "- [ ] aaa\n  - [x] bbb\n    - [x] ccc\n    - [ ] ddd\n");
 
     command(&mut app, id, EditorCommand::Undo);
     editor(&mut app, id, EditorMsg::Bind(Bind::ShiftDown));
@@ -326,7 +326,7 @@ fn tab_keeps_an_ordered_child_as_a_list_item() {
     let id = open_with_f1(&mut app);
     click_after(&mut app, id, "bbb");
     editor(&mut app, id, EditorMsg::Bind(Bind::Tab));
-    assert_eq!(page_text(&app, id), "* aaa\n* bbb\n  1. ddd\n\n     2. ccc\n");
+    assert_eq!(page_text(&app, id), "* aaa\n  * bbb\n    1. ccc\n    2. ddd\n");
     let blocks = &app.editors[&id].page.doc().blocks;
     assert!(matches!(&blocks[3].kind, crate::markdown::BlockKind::ListItem(item) if item.depth == 2));
 }

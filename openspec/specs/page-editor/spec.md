@@ -516,11 +516,11 @@ Inside a quote or list item, Enter, Shift+Enter, Tab, Backspace and Delete SHALL
 - **THEN** `x` is a new paragraph of the same item, indented like it
 
 ### Requirement: Indenting list items
-In the rendered editor, Tab at a caret in a parent item SHALL move its first child after and under that child's next sibling. Tab in a leaf or with its text selected SHALL nest the item under its previous sibling. Tab on a whole-block selection SHALL deepen the selected items in place by one level. Shift+Tab SHALL outdent the active item or the selected range by one level. Each indentation change SHALL be a single undoable edit.
+In the rendered editor, Tab with a caret or text selection in a list item SHALL nest that item under its previous sibling, moving its descendants with it in their existing order. Tab on a whole-block selection SHALL deepen the selected items in place by one level. Shift+Tab SHALL outdent the active item or the selected range by one level. Each indentation change SHALL be a single undoable edit.
 
 #### Scenario: Tab at a parent
 - **WHEN** the list has top-level items `aaa` and `bbb`, with children `ccc` and `ddd` under `bbb` in that order, and Tab is pressed with a caret in `bbb`
-- **THEN** `bbb` stays at its original level with the caret, `ddd` stays a child of `bbb`, and `ccc` becomes a child of `ddd`
+- **THEN** `bbb` becomes a child of `aaa`, the caret stays in `bbb`, and `ccc` and `ddd` remain children of `bbb` in that order
 
 #### Scenario: Tab on a selected parent and child
 - **WHEN** `bbb` and `ccc` in that same list are selected as whole blocks and Tab is pressed
@@ -543,7 +543,7 @@ In the rendered editor, Tab at a caret in a parent item SHALL move its first chi
 - **THEN** it becomes a nested item of the first one
 
 #### Scenario: No sibling for the move
-- **WHEN** Tab is pressed on a parent whose first child has no next sibling in the same list or a selection without a preceding sibling at its starting level
+- **WHEN** Tab is pressed on an item or selection without a preceding sibling in its list at its starting level
 - **THEN** the list structure and selection stay as they are
 
 #### Scenario: Selection crosses a list boundary

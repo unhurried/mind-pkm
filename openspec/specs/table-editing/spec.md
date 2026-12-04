@@ -64,6 +64,13 @@ Tab SHALL move to the next cell, from a row's last cell to the next row's first;
 - **WHEN** the cursor is in the last cell of the last row and Tab is pressed
 - **THEN** a new empty row is added and the cursor is in its first cell
 
+### Requirement: Leaving the final table
+When a table ends the document, Down from the last visual line of its last row or Right from the end of its final cell SHALL move into the adjacent editable blank row or, if none exists, a new paragraph after the table. Moving alone SHALL preserve the Markdown source.
+
+#### Scenario: Typing below the final table
+- **WHEN** the last cell ends in `C`, the document has no blank row below the table, and the user presses Right at the end of the cell and types `X`
+- **THEN** the cell still contains `C` and the paragraph below the table contains `X`
+
 ### Requirement: Rows and columns
 Ctrl+Enter SHALL insert an empty row below the cursor's row and Ctrl+Shift+Backspace SHALL delete the cursor's row. Rows SHALL also be inserted above or below and deleted, and columns inserted left or right and deleted, from the Table menu and the cell's right-click menu. Alt+Up/Down SHALL move the row and Alt+Left/Right the column, also offered in both menus.
 

@@ -244,10 +244,8 @@ impl Editor {
                     self.page.go_to_cell_at((r + 1, c), false);
                 } else if !down && r > 0 {
                     self.page.go_to_cell_at((r - 1, c), true);
-                } else if !self.page.enter_blank_paragraph(down, false)
-                    && let Some(b) = self.page.neighbor(down)
-                {
-                    self.page.enter_block(b, down, None);
+                } else {
+                    self.leave_table(down);
                 }
             }
             Bind::Left | Bind::Right => {
@@ -266,13 +264,7 @@ impl Editor {
                     };
                     match next {
                         Some(cell) => self.page.go_to_cell_at(cell, !right),
-                        None => {
-                            if !self.page.enter_blank_paragraph(right, false)
-                                && let Some(b) = self.page.neighbor(right)
-                            {
-                                self.page.enter_block(b, right, None);
-                            }
-                        }
+                        None => self.leave_table(right),
                     }
                 }
             }
@@ -300,6 +292,17 @@ impl Editor {
             }
         }
         self.focus()
+    }
+
+    fn leave_table(&mut self, forward: bool) {
+        if self.page.enter_blank_paragraph(forward, false) {
+            return;
+        }
+        if let Some(block) = self.page.neighbor(forward) {
+            self.page.enter_block(block, forward, None);
+        } else if forward {
+            self.page.new_paragraph_after();
+        }
     }
 
     /// Moves the cursor in the cell's text; whether it moved.
