@@ -4,7 +4,7 @@
 //! messages of the widget editing a block in its rendered form.
 
 use super::keys::{self, Bind};
-use super::live_text::{self, LiveMsg, VerticalHit};
+use super::live_text::{self, LiveMsg, VerticalEntry, VerticalHit};
 use super::page::content_sel;
 use super::{Editor, EditorMsg, EditorPrefs, Effect};
 use crate::markdown::edit::{self, Sel};
@@ -315,30 +315,37 @@ impl Editor {
             match self.page.neighbor(down) {
                 _ if self.page.enter_blank_paragraph(down, ends_container) => {}
                 _ if ends_container => self.page.new_paragraph_after(),
-                Some(b) => {
-                    self.page.enter_block(b, down, Some(column));
-                    if let Some(x) = x
-                        && let Some(active) = self.page.active().filter(|a| a.table().is_none())
-                    {
-                        let padding = if active.code().is_some() {
-                            // The code box puts its padding outside the text editor.
-                            Some(0.0)
-                        } else if active.content().is_some() {
-                            Some(super::view::region_text_style(&active.kind, prefs.zoom).2)
-                        } else {
-                            None
-                        };
-                        self.page.hide_inline_for_navigation();
-                        let revision = self.page.revision();
-                        let fallback = self.page.sel();
-                        let hit = live_text::hit_vertical_edge(self.id("active"), x, down, padding)
-                            .map(move |hit| EditorMsg::VerticalHit { revision, fallback, hit });
-                        return Task::batch([self.focus(), hit]);
+                Some(b) => self.page.enter_block(b, down, Some(column)),
+                // Below the last block, when it is code: a new paragraph.
+                None if down && self.page.pending().is_none() => {
+                    self.page.new_paragraph_after();
+                    if self.page.pending().is_none() {
+                        return self.focus();
                     }
                 }
-                // Below the last block, when it is code: a new paragraph.
-                None if down && self.page.pending().is_none() => self.page.new_paragraph_after(),
-                None => {}
+                None => return self.focus(),
+            }
+            if let Some(x) = x
+                && let Some(active) = self.page.active().filter(|a| a.table().is_none())
+            {
+                let padding = if active.code().is_some() {
+                    // The code box puts its padding outside the text editor.
+                    Some(0.0)
+                } else {
+                    active.content().map(|_| super::view::region_text_style(&active.kind, prefs.zoom).2)
+                };
+                self.vertical_request = self.vertical_request.wrapping_add(1);
+                let request = self.vertical_request;
+                let entry = VerticalEntry { request, x, down };
+                self.vertical_entry = Some(entry);
+                self.page.hide_inline_for_navigation();
+                let revision = self.page.revision();
+                let fallback = self.page.sel();
+                let hit = live_text::hit_vertical_edge(self.id("active"), entry, padding)
+                    .map(move |hit| EditorMsg::VerticalHit { request, revision, fallback, hit });
+                // Live text can take the next key while its caret is hidden.
+                // A source text editor shows its caret as soon as it gets focus.
+                return if padding.is_none() { Task::batch([self.focus(), hit]) } else { hit };
             }
         }
         self.focus()
@@ -411,17 +418,30 @@ impl Editor {
         self.focus()
     }
 
-    pub(super) fn vertical_hit(&mut self, revision: u64, fallback: Sel, hit: VerticalHit) -> Task<EditorMsg> {
-        if self.page.revision() == revision
-            && self.page.sel() == fallback
-            && self.source.is_none()
-            && self.dialogs.is_empty()
-        {
-            match hit {
-                VerticalHit::Live(at) => self.page.live_move_to(at, false),
-                VerticalHit::Source(point) => self.page.perform(Action::Click(point)),
-            }
+    pub(super) fn vertical_hit(
+        &mut self,
+        request: u64,
+        revision: u64,
+        fallback: Sel,
+        hit: Option<VerticalHit>,
+    ) -> Task<EditorMsg> {
+        if self.vertical_entry.is_none_or(|entry| entry.request != request) {
+            return Task::none();
         }
-        Task::none()
+        self.vertical_entry = None;
+        if self.page.revision() != revision
+            || self.page.sel() != fallback
+            || self.source.is_some()
+            || !self.dialogs.is_empty()
+        {
+            self.page.refresh_live();
+            return Task::none();
+        }
+        match hit {
+            Some(VerticalHit::Live(at)) => self.page.live_move_to(at, false),
+            Some(VerticalHit::Source(point)) => self.page.perform(Action::Click(point)),
+            None => self.page.refresh_live(),
+        }
+        self.focus()
     }
 }

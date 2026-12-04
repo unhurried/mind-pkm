@@ -392,7 +392,10 @@ impl Editor {
                 .collect()
         };
         let body = |base: TextBase, w: f32, marks: Vec<(std::ops::Range<usize>, Color)>| -> Element<'a, EditorMsg> {
-            self.live_text(live, base, ctx, w, marks).key_binding(move |k| keys::binding(k, bind)).into()
+            self.live_text(live, base, ctx, w, marks)
+                .vertical_entry(self.vertical_entry)
+                .key_binding(move |k| keys::binding(k, bind))
+                .into()
         };
         let base = TextBase { size: ctx.size(1.0), font: APP_FONT, color: p.text };
         match &a.kind {

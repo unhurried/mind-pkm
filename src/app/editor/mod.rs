@@ -65,6 +65,7 @@ pub use keys::{Bind, EditorCommand};
 #[cfg(test)]
 pub(super) use live_text::CaretRect;
 pub use live_text::LiveMsg;
+use live_text::VerticalEntry;
 pub use message::{DialogAnswer, EditorDialog, EditorMsg, Effect, RightClick};
 use page::Page;
 use prefs::DEFAULT_WINDOW;
@@ -101,6 +102,9 @@ pub struct Editor {
     pub dialogs: VecDeque<EditorDialog>,
     /// The whole page in a text editor, in source mode.
     source: Option<Content>,
+    /// The requested position in a newly active block until it has been laid out.
+    vertical_entry: Option<VerticalEntry>,
+    vertical_request: u64,
     outline: bool,
     /// The anchors of the headings folded or unfolded against the outline's default.
     outline_toggled: HashSet<String>,
@@ -213,6 +217,8 @@ impl Editor {
             menu: None,
             dialogs: VecDeque::new(),
             source: None,
+            vertical_entry: None,
+            vertical_request: 0,
             outline: false,
             outline_toggled: HashSet::new(),
             assets: None,
@@ -333,6 +339,17 @@ impl Editor {
             );
         let rendered_press = self.source.is_none()
             && matches!(msg, EditorMsg::TextPressed | EditorMsg::BlockPressed(_) | EditorMsg::TableCellPressed(..));
+        let interrupts_vertical = press
+            || command
+            || matches!(
+                msg,
+                EditorMsg::Action(_)
+                    | EditorMsg::Bind(_)
+                    | EditorMsg::Live(_)
+                    | EditorMsg::Escape
+                    | EditorMsg::RightClicked(_)
+                    | EditorMsg::Key(keyboard::Event::KeyPressed { .. })
+            );
         // Typing, a command or the menu bar closes the right-click menu.
         if matches!(
             msg,
@@ -349,6 +366,7 @@ impl Editor {
             self.forget_image_files();
         }
         let before = self.cursor_state();
+        let vertical_before = self.vertical_entry;
         let table_before = self.active_table_start();
         let revision = self.page.revision();
         let shown = self.status.text().to_string();
@@ -368,7 +386,16 @@ impl Editor {
         if !self.page.active().is_some_and(|a| a.table().is_some()) {
             self.table_ui = TableUi::default();
         }
-        let reveals = command || (may_reveal && self.cursor_state() != before);
+        let cursor_changed = self.cursor_state() != before;
+        if vertical_before.is_some()
+            && vertical_before == self.vertical_entry
+            && (interrupts_vertical || cursor_changed || !self.dialogs.is_empty())
+        {
+            self.vertical_entry = None;
+            self.page.refresh_live();
+        }
+        let reveals =
+            self.vertical_entry.is_none() && (command || (may_reveal && (cursor_changed || vertical_before.is_some())));
         let task = if reveals { Task::batch([task, self.reveal(prefs)]) } else { task };
         // A table that scrolls sideways shows the cursor's cell; one that was
         // rendered until now is scrolled as far as it was then.
@@ -574,7 +601,9 @@ impl Editor {
             EditorMsg::Dialog(answer) => self.dialog_answered(answer, effects),
             EditorMsg::Find(msg) => self.find_message(msg),
             EditorMsg::Live(msg) => self.live_message(msg, prefs),
-            EditorMsg::VerticalHit { revision, fallback, hit } => self.vertical_hit(revision, fallback, hit),
+            EditorMsg::VerticalHit { request, revision, fallback, hit } => {
+                self.vertical_hit(request, revision, fallback, hit)
+            }
             EditorMsg::Table(msg) => self.table_message(msg, effects),
             EditorMsg::Assets(msg) => self.assets_message(msg, effects),
             EditorMsg::ExportTo(pdf, out) => self.export_to(pdf, out),

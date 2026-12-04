@@ -89,9 +89,10 @@ pub enum EditorMsg {
     Live(LiveMsg),
     /// The laid-out destination of a cross-block vertical move.
     VerticalHit {
+        request: u64,
         revision: u64,
         fallback: Sel,
-        hit: VerticalHit,
+        hit: Option<VerticalHit>,
     },
     /// Where to export to (as PDF when `true`), as chosen in the save dialog.
     ExportTo(bool, Option<PathBuf>),

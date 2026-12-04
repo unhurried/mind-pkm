@@ -123,6 +123,7 @@ pub struct LiveText<'a> {
     marks: Vec<(Range<usize>, Color)>,
     /// The font, size and line height of an empty line.
     base: (Font, f32),
+    vertical_entry: Option<VerticalEntry>,
     line_height: f32,
     selection: Color,
     caret: Color,
@@ -150,6 +151,7 @@ impl<'a> LiveText<'a> {
             sel,
             marks: Vec::new(),
             base: (Font::DEFAULT, 16.0),
+            vertical_entry: None,
             line_height: 1.6,
             selection: Color::from_rgba(0.25, 0.5, 0.95, 0.25),
             caret: Color::BLACK,
@@ -187,6 +189,11 @@ impl<'a> LiveText<'a> {
     /// shown (the press that made its block the active one).
     pub fn held(mut self, held: bool) -> Self {
         self.held = held;
+        self
+    }
+
+    pub(super) fn vertical_entry(mut self, entry: Option<VerticalEntry>) -> Self {
+        self.vertical_entry = entry;
         self
     }
 
@@ -253,6 +260,7 @@ struct State {
     empty: (f32, f32),
     /// The x Up and Down keep.
     preferred_x: Option<f32>,
+    vertical_request: Option<u64>,
     last_head: usize,
 }
 
@@ -274,6 +282,20 @@ impl operation::Focusable for State {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaretRect(pub Rectangle);
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct VerticalEntry {
+    pub request: u64,
+    pub x: f32,
+    pub down: bool,
+}
+
+impl VerticalEntry {
+    fn hit(self, state: &State, origin_x: f32) -> usize {
+        let line = if self.down { 0 } else { state.flow.lines.len().saturating_sub(1) };
+        state.flow.vertical_hit(&state.items, line, self.x - origin_x)
+    }
+}
+
 /// The position nearest the previous block's horizontal caret coordinate.
 #[derive(Debug, Clone, Copy)]
 pub enum VerticalHit {
@@ -283,25 +305,23 @@ pub enum VerticalHit {
 
 struct HitVerticalEdge {
     target: widget::Id,
-    x: f32,
-    down: bool,
+    entry: VerticalEntry,
     source_padding: Option<f32>,
     hit: Option<VerticalHit>,
 }
 
-impl widget::Operation<VerticalHit> for HitVerticalEdge {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation<VerticalHit>)) {
+impl widget::Operation<Option<VerticalHit>> for HitVerticalEdge {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation<Option<VerticalHit>>)) {
         operate(self);
     }
 
     fn custom(&mut self, id: Option<&widget::Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
         if id == Some(&self.target)
             && let Some(state) = state.downcast_mut::<State>()
+            && state.vertical_request == Some(self.entry.request)
         {
-            let line = if self.down { 0 } else { state.flow.lines.len().saturating_sub(1) };
-            let x = self.x - bounds.x;
-            self.hit = Some(VerticalHit::Live(state.flow.hit_line(&state.items, line, x)));
-            state.preferred_x = Some(x);
+            self.hit = Some(VerticalHit::Live(self.entry.hit(state, bounds.x)));
+            state.preferred_x = Some(self.entry.x - bounds.x);
         }
     }
 
@@ -309,19 +329,23 @@ impl widget::Operation<VerticalHit> for HitVerticalEdge {
         if id == Some(&self.target)
             && let Some(padding) = self.source_padding
         {
-            let x = (self.x - bounds.x - padding).max(0.0);
-            let y = if self.down { 0.0 } else { (bounds.height - 2.0 * padding - 1.0).max(0.0) };
+            let x = (self.entry.x - bounds.x - padding).max(0.0);
+            let y = if self.entry.down { 0.0 } else { (bounds.height - 2.0 * padding - 1.0).max(0.0) };
             self.hit = Some(VerticalHit::Source(Point::new(x, y)));
         }
     }
 
-    fn finish(&self) -> operation::Outcome<VerticalHit> {
-        self.hit.map_or(operation::Outcome::None, operation::Outcome::Some)
+    fn finish(&self) -> operation::Outcome<Option<VerticalHit>> {
+        operation::Outcome::Some(self.hit)
     }
 }
 
-pub fn hit_vertical_edge(target: widget::Id, x: f32, down: bool, source_padding: Option<f32>) -> Task<VerticalHit> {
-    widget::operate(HitVerticalEdge { target, x, down, source_padding, hit: None })
+pub(super) fn hit_vertical_edge(
+    target: widget::Id,
+    entry: VerticalEntry,
+    source_padding: Option<f32>,
+) -> Task<Option<VerticalHit>> {
+    widget::operate(HitVerticalEdge { target, entry, source_padding, hit: None })
 }
 
 fn shape(text: &str, font: Font, size: f32, line_height: f32, shown_start: usize, wrap_address: bool) -> Shaped {
@@ -474,8 +498,8 @@ impl LiveText<'_> {
         state.keys = keys;
     }
 
-    fn caret_rect(&self, state: &State, origin: Point) -> Rectangle {
-        let c = state.flow.caret(&state.items, self.sel.1);
+    fn caret_rect(state: &State, origin: Point, head: usize) -> Rectangle {
+        let c = state.flow.caret(&state.items, head);
         let line = &state.flow.lines[c.line];
         Rectangle::new(Point::new(origin.x + c.x, origin.y + line.top), Size::new(1.5, line.height))
     }
@@ -483,8 +507,9 @@ impl LiveText<'_> {
     /// The caret rectangle for the IME: the composed text lines up with the
     /// line's base text (`ime::align`), not with the bottom of a taller line.
     fn ime_cursor(&self, state: &State, origin: Point) -> Rectangle {
-        let rect = self.caret_rect(state, origin);
-        let line = &state.flow.lines[state.flow.caret(&state.items, self.sel.1).line];
+        let head = self.vertical_entry.map_or(self.sel.1, |entry| entry.hit(state, origin.x));
+        let rect = Self::caret_rect(state, origin, head);
+        let line = &state.flow.lines[state.flow.line_of(head)];
         let (ascent, descent) = state.empty;
         ime::align(rect, origin.y + line.baseline + (descent - ascent) / 2.0, self.base.1)
     }
@@ -534,8 +559,11 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
         operation: &mut dyn widget::Operation,
     ) {
         let state = tree.state.downcast_mut::<State>();
-        let mut caret = CaretRect(self.caret_rect(state, layout.bounds().position()));
-        operation.custom(Some(&self.id), layout.bounds(), &mut caret);
+        if self.vertical_entry.is_none() {
+            let mut caret = CaretRect(Self::caret_rect(state, layout.bounds().position(), self.sel.1));
+            operation.custom(Some(&self.id), layout.bounds(), &mut caret);
+        }
+        state.vertical_request = self.vertical_entry.map(|entry| entry.request);
         operation.custom(Some(&self.id), layout.bounds(), state);
         operation.focusable(Some(&self.id), layout.bounds(), state);
     }
@@ -824,11 +852,12 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
         }
         // The caret.
         if a == h
+            && self.vertical_entry.is_none()
             && let Some(focus) = &state.focus
             && focus.caret_visible()
             && state.preedit.as_ref().is_none_or(|p| p.content.is_empty())
         {
-            quad(renderer, self.caret_rect(state, origin), self.caret);
+            quad(renderer, Self::caret_rect(state, origin, self.sel.1), self.caret);
         }
     }
 
@@ -858,8 +887,14 @@ impl LiveText<'_> {
     /// Does what a key binding says.
     fn apply(&self, binding: Binding<EditorMsg>, state: &mut State, shell: &mut Shell<'_, EditorMsg>, origin_x: f32) {
         let vertical = |state: &mut State, down: bool| {
-            let head = self.sel.1;
-            let x = *state.preferred_x.get_or_insert_with(|| state.flow.caret(&state.items, head).x);
+            let (head, x) = if let Some(entry) = self.vertical_entry {
+                (entry.hit(state, origin_x), entry.x - origin_x)
+            } else {
+                let head = self.sel.1;
+                let x = state.preferred_x.unwrap_or_else(|| state.flow.caret(&state.items, head).x);
+                (head, x)
+            };
+            state.preferred_x = Some(x);
             state.flow.vertical(&state.items, head, x, down)
         };
         let line = |state: &State| state.flow.line_of(self.sel.1);

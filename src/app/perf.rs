@@ -1076,6 +1076,81 @@ fn clicking_between_table_cells_keeps_the_caret_in_the_table() {
 }
 
 #[test]
+fn vertical_arrows_keep_their_column_between_list_items_and_paragraphs() {
+    use iced::futures::StreamExt;
+    use iced_runtime::{Action as RuntimeAction, task};
+
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    for (source, middle) in
+        [("- WWWWWW first\n- x\n- WWWWWW last\n", Some("- x")), ("WWWWWW first\n\n\nWWWWWW last\n", None)]
+    {
+        let mut b = Bench::with_page(1, source);
+        let editor = b.editor;
+        let start = source.find("WWWWWW").unwrap() + "WWWWWW".len();
+        let end = source.rfind("WWWWWW").unwrap() + "WWWWWW".len();
+
+        // Run the widget operations after layout, as iced does, and handle
+        // each result before laying out the next view.
+        let run = |b: &mut Bench, message: Message, crossing: bool| {
+            let task = b.app.update_message(message);
+            b.rebuild();
+            if crossing {
+                assert!(b.shown(editor).caret.is_none(), "the provisional caret was exposed");
+            }
+            let mut tasks = vec![task];
+            while let Some(task) = tasks.pop() {
+                let Some(mut actions) = task::into_stream(task) else { continue };
+                while let Some(action) = runtime.block_on(actions.next()) {
+                    match action {
+                        RuntimeAction::Widget(op) => {
+                            let cache = b.caches.remove(&editor).unwrap_or_default();
+                            let mut ui = UserInterface::build(b.app.view(editor), WINDOW, cache, &mut b.renderer);
+                            let mut next = Some(op);
+                            while let Some(mut op) = next.take() {
+                                ui.operate(&b.renderer, op.as_mut());
+                                if let operation::Outcome::Chain(op) = op.finish() {
+                                    next = Some(op);
+                                }
+                            }
+                            b.caches.insert(editor, ui.into_cache());
+                        }
+                        RuntimeAction::Output(message) => {
+                            tasks.push(b.app.update_message(message));
+                            b.rebuild();
+                        }
+                        other => panic!("unexpected task: {other:?}"),
+                    }
+                }
+            }
+        };
+        run(&mut b, Message::Editor(editor, EditorMsg::PressedAt(start)), false);
+        let first = b.shown(editor).caret.unwrap();
+
+        let arrow = |b: &mut Bench, named| {
+            let (messages, _) = b.messages(editor, Event::Keyboard(key(named)), Point::ORIGIN, false);
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            run(b, messages.into_iter().next().unwrap(), true);
+            b.shown(editor).caret.unwrap()
+        };
+        let short = arrow(&mut b, Named::ArrowDown);
+        assert!(short.x < first.x && short.y > first.y);
+        let page = &b.app.editors[&editor].page;
+        if let Some(middle) = middle {
+            assert_eq!(page.sel().head, source.find(middle).unwrap() + middle.len());
+        } else {
+            assert!(page.pending().is_some());
+        }
+        let last = arrow(&mut b, Named::ArrowDown);
+        assert_eq!(b.app.editors[&editor].page.sel().head, end);
+        assert!((last.x - first.x).abs() < 0.1 && last.y > short.y, "{first:?} → {short:?} → {last:?}");
+        arrow(&mut b, Named::ArrowUp);
+        assert_eq!(arrow(&mut b, Named::ArrowUp), first);
+        assert_eq!(b.app.editors[&editor].page.sel().head, start);
+        assert_eq!(b.app.editors[&editor].page.text(), source);
+    }
+}
+
+#[test]
 fn aligned_table_cells_keep_the_caret_on_the_right_line() {
     use crate::markdown::{edit::Sel, table::CellRange};
 

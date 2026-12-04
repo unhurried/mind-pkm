@@ -597,7 +597,7 @@ impl Page {
     }
 
     /// What the live region shows, after the text or the cursor changed.
-    fn refresh_live(&mut self) {
+    pub(super) fn refresh_live(&mut self) {
         self.refresh_live_at(self.sel.head);
     }
 

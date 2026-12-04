@@ -493,24 +493,26 @@ impl Flow {
     pub fn vertical(&self, items: &[Measured], d: usize, x: f32, down: bool) -> Option<usize> {
         let line = self.line_of(d);
         let target = if down { line + 1 } else { line.checked_sub(1)? };
-        if target >= self.lines.len() {
-            return None;
-        }
+        (target < self.lines.len()).then(|| self.vertical_hit(items, target, x))
+    }
+
+    /// The nearest caret position that belongs to the target visual line.
+    pub fn vertical_hit(&self, items: &[Measured], target: usize, x: f32) -> usize {
         let at = self.hit_line(items, target, x);
-        let line = &self.lines[target];
         // The offset at a soft wrap belongs to the next line. Use the
         // preceding caret position so a vertical move still lands on its target.
-        if !line.hard
+        if let Some(line) = self.lines.get(target)
+            && !line.hard
             && line.shown.end == at
             && self.lines.get(target + 1).is_some_and(|next| next.shown.start == at)
             && let Some(frag) = line.frags.iter().rev().find(|f| !f.shown.is_empty())
         {
-            return Some(match &items[frag.item] {
+            return match &items[frag.item] {
                 Measured::Text { clusters, .. } => clusters[frag.clusters.end - 1].start,
                 _ => frag.shown.start,
-            });
+            };
         }
-        Some(at)
+        at
     }
 
     /// The rectangles (x, top, width, height) covering the shown range: the
@@ -676,6 +678,10 @@ mod tests {
         let items = [run(text, 0)];
         let flow = layout(&items, 35.0, (12.0, 4.0), text.len());
         assert_eq!(lines(&flow, text), vec!["abc", "def", "gh"]);
+        // Entering this block from above and past the first line's end
+        // must stay on that first line instead of landing at the next wrap.
+        let first_line_hit = flow.vertical_hit(&items, 0, 100.0);
+        assert_eq!(flow.caret(&items, first_line_hit), Caret { x: 20.0, line: 0 });
     }
 
     #[test]
