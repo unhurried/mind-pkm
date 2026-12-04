@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.34.3](https://github.com/unhurried/mind-pkm/compare/v0.34.2...v0.34.3) (2026-12-04)
+
+### Bug Fixes
+
+* fix(editor): keep page caret navigation and input in order ([e971be1](https://github.com/unhurried/mind-pkm/commit/e971be1))
+
 ## [0.34.2](https://github.com/unhurried/mind-pkm/compare/v0.34.1...v0.34.2) (2026-12-04)
 
 
