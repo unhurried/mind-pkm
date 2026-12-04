@@ -384,12 +384,15 @@ pub(super) fn table_row<'a>(contents: Row<'a, EditorMsg>, frames: Row<'a, Editor
 }
 
 /// A table cell's background and border, as tall as its row.
-pub(super) fn cell_frame<'a>(width: impl Into<Length>, bg: Color, p: Palette) -> Element<'a, EditorMsg> {
+pub(super) fn cell_frame<'a>(
+    width: impl Into<Length>,
+    bg: Color,
+    p: Palette,
+) -> iced::widget::Container<'a, EditorMsg> {
     container(space())
         .width(width)
         .height(Fill)
         .style(move |_| container::background(bg).border(border::color(p.border).width(1)))
-        .into()
 }
 
 impl Editor {

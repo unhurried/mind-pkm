@@ -44,6 +44,11 @@ pub enum LiveMsg {
         at: usize,
         select: bool,
     },
+    LineEnd {
+        at: usize,
+        select: bool,
+        before_wrap: bool,
+    },
     /// Up or Down at the last available visual line in that direction.
     VerticalEdge {
         down: bool,
@@ -124,11 +129,13 @@ pub struct LiveText<'a> {
     /// The font, size and line height of an empty line.
     base: (Font, f32),
     vertical_entry: Option<VerticalEntry>,
+    before_wrap: bool,
     line_height: f32,
     selection: Color,
     caret: Color,
     align_x: Alignment,
     cell_range_selected: bool,
+    table_column_start: Option<f32>,
     /// The button is down from a press that began elsewhere (on the rendered
     /// block that became this one): moving the pointer selects from there.
     held: bool,
@@ -152,11 +159,13 @@ impl<'a> LiveText<'a> {
             marks: Vec::new(),
             base: (Font::DEFAULT, 16.0),
             vertical_entry: None,
+            before_wrap: false,
             line_height: 1.6,
             selection: Color::from_rgba(0.25, 0.5, 0.95, 0.25),
             caret: Color::BLACK,
             align_x: Alignment::Start,
             cell_range_selected: false,
+            table_column_start: None,
             held: false,
             key_binding: Box::new(Binding::from_key_press),
         }
@@ -174,9 +183,10 @@ impl<'a> LiveText<'a> {
         self
     }
 
-    pub fn table_cell(mut self, align_x: Alignment, range_selected: bool) -> Self {
+    pub fn table_cell(mut self, align_x: Alignment, range_selected: bool, column_start: Option<f32>) -> Self {
         self.align_x = align_x;
         self.cell_range_selected = range_selected;
+        self.table_column_start = column_start;
         self
     }
 
@@ -194,6 +204,11 @@ impl<'a> LiveText<'a> {
 
     pub(super) fn vertical_entry(mut self, entry: Option<VerticalEntry>) -> Self {
         self.vertical_entry = entry;
+        self
+    }
+
+    pub(super) fn before_wrap(mut self, before_wrap: bool) -> Self {
+        self.before_wrap = before_wrap;
         self
     }
 
@@ -287,6 +302,7 @@ pub(super) struct VerticalEntry {
     pub request: u64,
     pub x: f32,
     pub down: bool,
+    pub table_offset: Option<f32>,
 }
 
 impl VerticalEntry {
@@ -301,6 +317,7 @@ impl VerticalEntry {
 pub enum VerticalHit {
     Live(usize),
     Source(Point),
+    TableCell { row: usize, column: usize, offset: f32 },
 }
 
 struct HitVerticalEdge {
@@ -346,6 +363,73 @@ pub(super) fn hit_vertical_edge(
     source_padding: Option<f32>,
 ) -> Task<Option<VerticalHit>> {
     widget::operate(HitVerticalEdge { target, entry, source_padding, hit: None })
+}
+
+struct HitTableRow {
+    scroll: widget::Id,
+    cells: Vec<(widget::Id, Option<Rectangle>)>,
+    row: usize,
+    x: f32,
+    saved_offset: f32,
+    max_offset: f32,
+}
+
+impl widget::Operation<Option<VerticalHit>> for HitTableRow {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation<Option<VerticalHit>>)) {
+        operate(self);
+    }
+
+    fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+        if let Some((_, cell)) = self.cells.iter_mut().find(|(cell_id, _)| id == Some(cell_id)) {
+            *cell = Some(bounds);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&widget::Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        _: iced::Vector,
+        _: &mut dyn operation::Scrollable,
+    ) {
+        if id == Some(&self.scroll) {
+            self.max_offset = (content.width - bounds.width).max(0.0);
+        }
+    }
+
+    fn finish(&self) -> operation::Outcome<Option<VerticalHit>> {
+        let offset = self.saved_offset.clamp(0.0, self.max_offset);
+        let x = self.x + offset;
+        let column = self
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, bounds))| {
+                let bounds = (*bounds)?;
+                Some((i, (bounds.x - x).max(x - bounds.x - bounds.width).max(0.0)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        operation::Outcome::Some(column.map(|column| VerticalHit::TableCell { row: self.row, column, offset }))
+    }
+}
+
+pub(super) fn hit_table_row(
+    scroll: widget::Id,
+    cells: Vec<widget::Id>,
+    row: usize,
+    x: f32,
+    saved_offset: f32,
+) -> Task<Option<VerticalHit>> {
+    widget::operate(HitTableRow {
+        scroll,
+        cells: cells.into_iter().map(|id| (id, None)).collect(),
+        row,
+        x,
+        saved_offset,
+        max_offset: 0.0,
+    })
 }
 
 fn shape(text: &str, font: Font, size: f32, line_height: f32, shown_start: usize, wrap_address: bool) -> Shaped {
@@ -498,8 +582,23 @@ impl LiveText<'_> {
         state.keys = keys;
     }
 
-    fn caret_rect(state: &State, origin: Point, head: usize) -> Rectangle {
-        let c = state.flow.caret(&state.items, head);
+    fn line(&self, state: &State, head: usize) -> usize {
+        let line = state.flow.line_of(head);
+        if self.before_wrap && line > 0 && state.flow.lines[line].shown.start == head {
+            let previous = &state.flow.lines[line - 1];
+            if !previous.hard && previous.shown.end == head {
+                return line - 1;
+            }
+        }
+        line
+    }
+
+    fn caret_rect(&self, state: &State, origin: Point, head: usize) -> Rectangle {
+        let c = if self.before_wrap {
+            state.flow.caret_on_line(&state.items, head, self.line(state, head))
+        } else {
+            state.flow.caret(&state.items, head)
+        };
         let line = &state.flow.lines[c.line];
         Rectangle::new(Point::new(origin.x + c.x, origin.y + line.top), Size::new(1.5, line.height))
     }
@@ -508,8 +607,8 @@ impl LiveText<'_> {
     /// line's base text (`ime::align`), not with the bottom of a taller line.
     fn ime_cursor(&self, state: &State, origin: Point) -> Rectangle {
         let head = self.vertical_entry.map_or(self.sel.1, |entry| entry.hit(state, origin.x));
-        let rect = Self::caret_rect(state, origin, head);
-        let line = &state.flow.lines[state.flow.line_of(head)];
+        let rect = self.caret_rect(state, origin, head);
+        let line = &state.flow.lines[self.line(state, head)];
         let (ascent, descent) = state.empty;
         ime::align(rect, origin.y + line.baseline + (descent - ascent) / 2.0, self.base.1)
     }
@@ -560,7 +659,7 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         if self.vertical_entry.is_none() {
-            let mut caret = CaretRect(Self::caret_rect(state, layout.bounds().position(), self.sel.1));
+            let mut caret = CaretRect(self.caret_rect(state, layout.bounds().position(), self.sel.1));
             operation.custom(Some(&self.id), layout.bounds(), &mut caret);
         }
         state.vertical_request = self.vertical_entry.map(|entry| entry.request);
@@ -577,7 +676,7 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
         _renderer: &Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, EditorMsg>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
         if !self.held {
@@ -709,7 +808,9 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
                     if !matches!(binding, Binding::Unfocus) {
                         shell.capture_event();
                     }
-                    self.apply(binding, state, shell, bounds.x);
+                    // A horizontal scrollable passes its translated viewport to its content.
+                    let offset = self.table_column_start.map_or(0.0, |start| viewport.x - (bounds.x - start));
+                    self.apply(binding, state, shell, bounds.x - offset);
                     if let Some(f) = &mut state.focus {
                         f.updated_at = Instant::now();
                     }
@@ -857,7 +958,7 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
             && focus.caret_visible()
             && state.preedit.as_ref().is_none_or(|p| p.content.is_empty())
         {
-            quad(renderer, Self::caret_rect(state, origin, self.sel.1), self.caret);
+            quad(renderer, self.caret_rect(state, origin, self.sel.1), self.caret);
         }
     }
 
@@ -887,17 +988,18 @@ impl LiveText<'_> {
     /// Does what a key binding says.
     fn apply(&self, binding: Binding<EditorMsg>, state: &mut State, shell: &mut Shell<'_, EditorMsg>, origin_x: f32) {
         let vertical = |state: &mut State, down: bool| {
-            let (head, x) = if let Some(entry) = self.vertical_entry {
-                (entry.hit(state, origin_x), entry.x - origin_x)
-            } else {
-                let head = self.sel.1;
-                let x = state.preferred_x.unwrap_or_else(|| state.flow.caret(&state.items, head).x);
-                (head, x)
-            };
+            let head = self.sel.1;
+            let x = state
+                .preferred_x
+                .unwrap_or_else(|| state.flow.caret_on_line(&state.items, head, self.line(state, head)).x);
             state.preferred_x = Some(x);
-            state.flow.vertical(&state.items, head, x, down)
+            if self.before_wrap {
+                state.flow.vertical_from(&state.items, self.line(state, head), x, down)
+            } else {
+                state.flow.vertical(&state.items, head, x, down)
+            }
         };
-        let line = |state: &State| state.flow.line_of(self.sel.1);
+        let line = |state: &State| self.line(state, self.sel.1);
         let live = |m: LiveMsg| EditorMsg::Live(m);
         match binding {
             Binding::Custom(EditorMsg::Bind(b @ (Bind::Up | Bind::Down | Bind::ShiftUp | Bind::ShiftDown))) => {
@@ -907,10 +1009,10 @@ impl LiveText<'_> {
                 match target {
                     Some(at) => shell.publish(live(LiveMsg::MoveTo { at, select })),
                     None => {
-                        let x = state.preferred_x.take();
-                        shell.publish(if let Some(x) = x.filter(|_| !select) {
+                        shell.publish(if let Some(x) = state.preferred_x.filter(|_| !select) {
                             live(LiveMsg::VerticalEdge { down, x: origin_x + x })
                         } else {
+                            state.preferred_x = None;
                             EditorMsg::Bind(b)
                         });
                     }
@@ -942,7 +1044,11 @@ impl LiveText<'_> {
                     Motion::End => {
                         state.preferred_x = None;
                         let at = state.flow.line_end(&state.items, line(state));
-                        shell.publish(live(LiveMsg::MoveTo { at, select }));
+                        shell.publish(live(LiveMsg::LineEnd {
+                            at,
+                            select,
+                            before_wrap: state.flow.line_of(at) != line(state),
+                        }));
                     }
                     Motion::PageUp => shell.publish(live(LiveMsg::MoveTo { at: 0, select })),
                     Motion::PageDown => shell.publish(live(LiveMsg::MoveTo { at: self.len, select })),

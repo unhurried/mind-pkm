@@ -122,6 +122,10 @@ impl Editor {
         }
         let root = press_at(root, EditorMsg::PointerAt);
         // Where a right click is, for the menu it opens.
-        arrow_cursor(right_press_at(root, EditorMsg::RightPressedAt)).into()
+        super::deferred_input::DeferredInput::wrap(
+            arrow_cursor(right_press_at(root, EditorMsg::RightPressedAt)),
+            self.id("deferred-input"),
+            self.vertical_entry.is_some() || self.replaying_input,
+        )
     }
 }

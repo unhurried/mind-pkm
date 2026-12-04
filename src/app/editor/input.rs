@@ -299,8 +299,14 @@ impl Editor {
 
     /// Up / Down: within the region, or into the block before / after it.
     fn vertical(&mut self, down: bool, x: Option<f32>, prefs: &EditorPrefs) -> Task<EditorMsg> {
-        if self.page.active().is_some_and(|a| a.table().is_some()) {
-            return self.table_bind(if down { Bind::Down } else { Bind::Up });
+        if let Some(start) = self.active_table_start() {
+            let task = self.table_bind(if down { Bind::Down } else { Bind::Up });
+            if let Some(x) = x
+                && self.active_table_start() != Some(start)
+            {
+                return self.position_vertical(x, down, prefs, None);
+            }
+            return task;
         }
         let motion = if down { Motion::Down } else { Motion::Up };
         let before = self.page.cursor_token();
@@ -325,30 +331,47 @@ impl Editor {
                 }
                 None => return self.focus(),
             }
-            if let Some(x) = x
-                && let Some(active) = self.page.active().filter(|a| a.table().is_none())
-            {
-                let padding = if active.code().is_some() {
-                    // The code box puts its padding outside the text editor.
-                    Some(0.0)
-                } else {
-                    active.content().map(|_| super::view::region_text_style(&active.kind, prefs.zoom).2)
-                };
-                self.vertical_request = self.vertical_request.wrapping_add(1);
-                let request = self.vertical_request;
-                let entry = VerticalEntry { request, x, down };
-                self.vertical_entry = Some(entry);
-                self.page.hide_inline_for_navigation();
-                let revision = self.page.revision();
-                let fallback = self.page.sel();
-                let hit = live_text::hit_vertical_edge(self.id("active"), entry, padding)
-                    .map(move |hit| EditorMsg::VerticalHit { request, revision, fallback, hit });
-                // Live text can take the next key while its caret is hidden.
-                // A source text editor shows its caret as soon as it gets focus.
-                return if padding.is_none() { Task::batch([self.focus(), hit]) } else { hit };
+            if let Some(x) = x {
+                return self.position_vertical(x, down, prefs, None);
             }
         }
         self.focus()
+    }
+
+    /// After activating the destination, wait for its layout before setting the caret.
+    fn position_vertical(
+        &mut self,
+        x: f32,
+        down: bool,
+        prefs: &EditorPrefs,
+        table_offset: Option<f32>,
+    ) -> Task<EditorMsg> {
+        let Some(active) = self.page.active() else { return self.focus() };
+        let padding = if active.code().is_some() {
+            // The code box puts its padding outside the text editor.
+            Some(0.0)
+        } else {
+            active.content().map(|_| super::view::region_text_style(&active.kind, prefs.zoom).2)
+        };
+        self.vertical_request = self.vertical_request.wrapping_add(1);
+        let request = self.vertical_request;
+        let entry = VerticalEntry { request, x, down, table_offset };
+        let hit = if let Some(table) = active.table().filter(|_| table_offset.is_none()) {
+            let row = if down { 0 } else { table.table.rows.len() - 1 };
+            let cells = (0..table.table.columns()).map(|column| self.table_cell_id(row, column)).collect();
+            let saved = self.table_x.filter(|t| t.0 == active.region.start).map_or(0.0, |t| t.1);
+            live_text::hit_table_row(self.id("table-scroll"), cells, row, x, saved)
+        } else {
+            live_text::hit_vertical_edge(self.id("active"), entry, padding)
+        };
+        self.vertical_entry = Some(entry);
+        self.page.hide_inline_for_navigation();
+        let revision = self.page.revision();
+        let fallback = self.page.sel();
+        let hit = hit.map(move |hit| EditorMsg::VerticalHit { request, revision, fallback, hit });
+        // Keep the IME active while live text is being laid out. Source text
+        // editors show their caret as soon as they get focus, after the hit.
+        if padding.is_none() { Task::batch([self.focus(), hit]) } else { hit }
     }
 
     /// Shift+Up / Shift+Down: selects within the region, then whole blocks.
@@ -395,7 +418,7 @@ impl Editor {
         match msg {
             LiveMsg::Click { at, extend } => page.live_move_to(at, extend),
             LiveMsg::Drag(at) => page.live_move_to(at, true),
-            LiveMsg::MoveTo { at, select } => {
+            LiveMsg::MoveTo { at, select } | LiveMsg::LineEnd { at, select, .. } => {
                 if !select && let Some(range) = page.cell_range_mut() {
                     *range = None;
                 }
@@ -424,10 +447,9 @@ impl Editor {
         revision: u64,
         fallback: Sel,
         hit: Option<VerticalHit>,
+        prefs: &EditorPrefs,
     ) -> Task<EditorMsg> {
-        if self.vertical_entry.is_none_or(|entry| entry.request != request) {
-            return Task::none();
-        }
+        let Some(entry) = self.vertical_entry.filter(|entry| entry.request == request) else { return Task::none() };
         self.vertical_entry = None;
         if self.page.revision() != revision
             || self.page.sel() != fallback
@@ -440,6 +462,10 @@ impl Editor {
         match hit {
             Some(VerticalHit::Live(at)) => self.page.live_move_to(at, false),
             Some(VerticalHit::Source(point)) => self.page.perform(Action::Click(point)),
+            Some(VerticalHit::TableCell { row, column, offset }) => {
+                self.page.go_to_cell_at((row, column), !entry.down);
+                return self.position_vertical(entry.x + offset, entry.down, prefs, Some(offset));
+            }
             None => self.page.refresh_live(),
         }
         self.focus()

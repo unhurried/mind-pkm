@@ -411,7 +411,10 @@ impl Flow {
 
     /// The caret at the shown offset `d`.
     pub fn caret(&self, items: &[Measured], d: usize) -> Caret {
-        let line = self.line_of(d);
+        self.caret_on_line(items, d, self.line_of(d))
+    }
+
+    pub fn caret_on_line(&self, items: &[Measured], d: usize, line: usize) -> Caret {
         let l = &self.lines[line];
         for f in &l.frags {
             if d < f.shown.start {
@@ -491,7 +494,10 @@ impl Flow {
     /// The offset one line above / below `d` at the horizontal position
     /// `x`; None from the first / last line.
     pub fn vertical(&self, items: &[Measured], d: usize, x: f32, down: bool) -> Option<usize> {
-        let line = self.line_of(d);
+        self.vertical_from(items, self.line_of(d), x, down)
+    }
+
+    pub fn vertical_from(&self, items: &[Measured], line: usize, x: f32, down: bool) -> Option<usize> {
         let target = if down { line + 1 } else { line.checked_sub(1)? };
         (target < self.lines.len()).then(|| self.vertical_hit(items, target, x))
     }

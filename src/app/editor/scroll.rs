@@ -268,6 +268,14 @@ impl Operation for FindCell {
         }
     }
 
+    fn custom(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn std::any::Any) {
+        if id == Some(&self.cell)
+            && let Some(caret) = state.downcast_ref::<super::live_text::CaretRect>()
+        {
+            self.cell_bounds = Some(caret.0);
+        }
+    }
+
     fn scrollable(
         &mut self,
         id: Option<&Id>,
@@ -309,7 +317,7 @@ fn offset_x_to_show(left: f32, right: f32, viewport: Rectangle, current: f32) ->
     }
 }
 
-/// Scrolls the table `table` sideways so that the cell `cell` is in view,
+/// Scrolls the table sideways so that the target cell or caret is in view,
 /// starting from the offset `from` if the table was just shown.
 pub fn reveal_cell(cell: Id, table: Id, from: Option<f32>) -> Task<EditorMsg> {
     widget::operate(FindCell { cell, table, cell_bounds: None, table_state: None, from }).discard()

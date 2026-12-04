@@ -3,6 +3,7 @@
 //! asks of the application (`Effect`).
 
 use super::clipboard::ClipboardContent;
+use super::deferred_input::HeldInput;
 use super::live_text::VerticalHit;
 use super::view::HitInfo;
 use super::{AssetsMsg, Bind, EditorCommand, EditorPrefs, FindMsg, LiveMsg, TableMsg};
@@ -25,6 +26,8 @@ pub enum EditorMsg {
     Focused,
     /// An action of the active region's text editor.
     Action(Action),
+    DeferredInput(HeldInput),
+    ReplayedInput(Vec<EditorMsg>),
     /// A key the editor binds itself.
     Bind(Bind),
     Command(EditorCommand),

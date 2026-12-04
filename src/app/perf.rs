@@ -1075,12 +1075,65 @@ fn clicking_between_table_cells_keeps_the_caret_in_the_table() {
     assert_eq!(state.range, Some(crate::markdown::table::CellRange::new((1, 0), (2, 0))));
 }
 
+impl Bench {
+    fn editor_update(&mut self, msg: Message) -> iced::Task<Message> {
+        let task = self.app.update_message(msg);
+        self.rebuild();
+        task
+    }
+
+    /// Run widget operations on the current layout, including any messages they return.
+    fn run_editor_tasks(&mut self, tasks: impl IntoIterator<Item = iced::Task<Message>>) {
+        use iced::futures::StreamExt;
+        use iced_runtime::{Action as RuntimeAction, task};
+
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut tasks: std::collections::VecDeque<_> = tasks.into_iter().collect();
+        while let Some(task) = tasks.pop_front() {
+            let Some(mut actions) = task::into_stream(task) else { continue };
+            while let Some(action) = runtime.block_on(actions.next()) {
+                match action {
+                    RuntimeAction::Widget(op) => {
+                        let cache = self.caches.remove(&self.editor).unwrap_or_default();
+                        let mut ui =
+                            UserInterface::build(self.app.view(self.editor), WINDOW, cache, &mut self.renderer);
+                        let mut next = Some(op);
+                        while let Some(mut op) = next.take() {
+                            ui.operate(&self.renderer, op.as_mut());
+                            if let operation::Outcome::Chain(op) = op.finish() {
+                                next = Some(op);
+                            }
+                        }
+                        self.caches.insert(self.editor, ui.into_cache());
+                    }
+                    RuntimeAction::Output(message) => tasks.push_back(self.editor_update(message)),
+                    other => panic!("unexpected task: {other:?}"),
+                }
+            }
+        }
+    }
+
+    fn place_editor_caret(&mut self, at: usize) {
+        let task = self.editor_update(Message::Editor(self.editor, EditorMsg::PressedAt(at)));
+        self.run_editor_tasks([task]);
+    }
+
+    fn editor_event(&mut self, event: Event) {
+        let (messages, _) = self.messages(self.editor, event, Point::ORIGIN, false);
+        assert!(!messages.is_empty());
+        for message in messages {
+            let task = self.editor_update(message);
+            self.run_editor_tasks([task]);
+        }
+    }
+
+    fn editor_arrow(&mut self, named: Named) {
+        self.editor_event(Event::Keyboard(key(named)));
+    }
+}
+
 #[test]
 fn vertical_arrows_keep_their_column_between_list_items_and_paragraphs() {
-    use iced::futures::StreamExt;
-    use iced_runtime::{Action as RuntimeAction, task};
-
-    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     for (source, middle) in
         [("- WWWWWW first\n- x\n- WWWWWW last\n", Some("- x")), ("WWWWWW first\n\n\nWWWWWW last\n", None)]
     {
@@ -1092,36 +1145,11 @@ fn vertical_arrows_keep_their_column_between_list_items_and_paragraphs() {
         // Run the widget operations after layout, as iced does, and handle
         // each result before laying out the next view.
         let run = |b: &mut Bench, message: Message, crossing: bool| {
-            let task = b.app.update_message(message);
-            b.rebuild();
+            let task = b.editor_update(message);
             if crossing {
                 assert!(b.shown(editor).caret.is_none(), "the provisional caret was exposed");
             }
-            let mut tasks = vec![task];
-            while let Some(task) = tasks.pop() {
-                let Some(mut actions) = task::into_stream(task) else { continue };
-                while let Some(action) = runtime.block_on(actions.next()) {
-                    match action {
-                        RuntimeAction::Widget(op) => {
-                            let cache = b.caches.remove(&editor).unwrap_or_default();
-                            let mut ui = UserInterface::build(b.app.view(editor), WINDOW, cache, &mut b.renderer);
-                            let mut next = Some(op);
-                            while let Some(mut op) = next.take() {
-                                ui.operate(&b.renderer, op.as_mut());
-                                if let operation::Outcome::Chain(op) = op.finish() {
-                                    next = Some(op);
-                                }
-                            }
-                            b.caches.insert(editor, ui.into_cache());
-                        }
-                        RuntimeAction::Output(message) => {
-                            tasks.push(b.app.update_message(message));
-                            b.rebuild();
-                        }
-                        other => panic!("unexpected task: {other:?}"),
-                    }
-                }
-            }
+            b.run_editor_tasks([task]);
         };
         run(&mut b, Message::Editor(editor, EditorMsg::PressedAt(start)), false);
         let first = b.shown(editor).caret.unwrap();
@@ -1148,6 +1176,120 @@ fn vertical_arrows_keep_their_column_between_list_items_and_paragraphs() {
         assert_eq!(b.app.editors[&editor].page.sel().head, start);
         assert_eq!(b.app.editors[&editor].page.text(), source);
     }
+}
+
+#[test]
+fn a_no_op_at_the_edge_keeps_the_vertical_column() {
+    let source = "- x\n- WWWWWWWWWWWW second\n";
+    let mut b = Bench::with_page(1, source);
+    let at = source.find("WWWWWWWW").unwrap() + 8;
+    b.place_editor_caret(at);
+    for named in [Named::ArrowUp, Named::ArrowUp, Named::ArrowDown] {
+        b.editor_arrow(named);
+    }
+    assert_eq!(b.app.editors[&b.editor].page.sel().head, at);
+
+    let source = "- WWWWWWWWWWWW first\n- x";
+    let mut b = Bench::with_page(1, source);
+    b.place_editor_caret(10);
+    for named in [Named::ArrowDown, Named::ArrowDown, Named::ArrowUp] {
+        b.editor_arrow(named);
+    }
+    assert_eq!(b.app.editors[&b.editor].page.sel().head, 10);
+}
+
+#[test]
+fn end_at_a_soft_wrap_stays_on_the_current_visual_line() {
+    let source = "abcdefghij".repeat(24);
+    let mut b = Bench::with_page(1, &source);
+    let id = b.editor;
+    b.place_editor_caret(5);
+    let start = b.shown(id).caret.unwrap();
+
+    b.editor_arrow(Named::End);
+    let end = b.shown(id).caret.unwrap();
+    let at_end = b.app.editors[&id].page.sel().head;
+    assert!(end.x > start.x && end.y == start.y && at_end < source.len(), "{start:?} {end:?}");
+    b.editor_arrow(Named::Home);
+    assert_eq!(b.app.editors[&id].page.sel().head, 0);
+
+    b.place_editor_caret(5);
+    b.editor_event(Event::Keyboard(key_event(Key::Named(Named::End), Modifiers::SHIFT)));
+    let selection = b.app.editors[&id].page.sel();
+    assert_eq!((selection.anchor, selection.head), (5, at_end));
+    assert_eq!(b.shown(id).caret.unwrap(), end);
+}
+
+#[test]
+fn crossing_a_scrolled_table_keeps_the_visual_column() {
+    let long = "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
+    let cells = [long; 7].join(" | ");
+    let source = format!("{long} above\n\n| {cells} |\n|{}\n| {cells} |\n\n{long} below\n", " --- |".repeat(7));
+    let mut b = Bench::with_page(1, &source);
+    let id = b.editor;
+    let at = 14;
+    b.place_editor_caret(at);
+    let start = b.shown(id).caret.unwrap();
+    let table_start = source.find('|').unwrap();
+    // An offset saved when this table was last active.
+    b.unmeasured(Message::Editor(id, EditorMsg::TableScrolled(table_start, 420.0)));
+
+    b.editor_arrow(Named::ArrowDown);
+    let cell = b.app.editors[&id].page.active().unwrap().table().unwrap().cell;
+    assert_eq!(cell.0, 0);
+    assert!(cell.1 > 0, "{cell:?}");
+    let shown = b.shown(id);
+    let offset = shown.scrollables[&b.app.editors[&id].id("table-scroll")].2.x;
+    assert!(offset > 0.0);
+    let actual = shown.caret.unwrap();
+    assert!(
+        (actual.x - offset - start.x).abs() < 12.0,
+        "{start:?} → {actual:?} with scroll offset {offset}, cell {cell:?}"
+    );
+
+    b.editor_arrow(Named::ArrowUp);
+    assert_eq!(b.app.editors[&id].page.sel().head, at);
+    assert_eq!(b.shown(id).caret.unwrap(), start);
+}
+
+#[test]
+fn typing_and_ime_commit_wait_for_the_vertical_destination() {
+    use iced::advanced::input_method;
+
+    let source = "- WWWWWWWW top\n- iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii middle\n- WWWWWWWWWWWWWWWWWWWWWWW last\n";
+    let run = |split: Option<usize>| {
+        let mut b = Bench::with_page(1, source);
+        b.place_editor_caret(8);
+        let events = [
+            Event::Keyboard(key(Named::ArrowDown)),
+            Event::Keyboard(typing_event(Key::Character("X".into()), Modifiers::SHIFT, "X")),
+            Event::InputMethod(input_method::Event::Commit("かな".into())),
+            Event::Keyboard(key(Named::ArrowDown)),
+            Event::Keyboard(typing_event(Key::Character("Y".into()), Modifiers::SHIFT, "Y")),
+        ];
+        if let Some(split) = split {
+            // Deliver the same keys either to the original view or to the view
+            // rebuilt after the move, before running the geometry operation.
+            let mut tasks = Vec::new();
+            for events in [&events[..split], &events[split..]] {
+                let messages = b.batch(b.editor, events, Point::ORIGIN);
+                assert_eq!(messages.len(), events.len());
+                tasks.extend(messages.into_iter().map(|m| b.editor_update(m)));
+            }
+            assert_eq!(b.app.editors[&b.editor].page.text(), source);
+            b.run_editor_tasks(tasks);
+        } else {
+            for event in events {
+                b.editor_event(event);
+            }
+        }
+        b.app.editors[&b.editor].page.text().to_string()
+    };
+    let expected = run(None);
+    assert!(expected.find("Xかな").unwrap() > source.find("iiiiii").unwrap() + 6);
+    assert!(expected.lines().nth(2).unwrap().contains('Y'));
+    assert_eq!(run(Some(0)), expected);
+    assert_eq!(run(Some(1)), expected);
 }
 
 #[test]

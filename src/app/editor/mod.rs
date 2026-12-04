@@ -24,6 +24,7 @@ mod column;
 mod commands;
 mod copy_paste;
 mod decoration;
+mod deferred_input;
 mod editing;
 mod file;
 mod find;
@@ -105,6 +106,9 @@ pub struct Editor {
     /// The requested position in a newly active block until it has been laid out.
     vertical_entry: Option<VerticalEntry>,
     vertical_request: u64,
+    before_wrap: bool,
+    deferred_input: VecDeque<deferred_input::HeldInput>,
+    replaying_input: bool,
     outline: bool,
     /// The anchors of the headings folded or unfolded against the outline's default.
     outline_toggled: HashSet<String>,
@@ -219,6 +223,9 @@ impl Editor {
             source: None,
             vertical_entry: None,
             vertical_request: 0,
+            before_wrap: false,
+            deferred_input: VecDeque::new(),
+            replaying_input: false,
             outline: false,
             outline_toggled: HashSet::new(),
             assets: None,
@@ -307,12 +314,39 @@ impl Editor {
         iced::widget::Id::from(format!("editor-{}-{part}", self.uid))
     }
 
+    fn table_cell_id(&self, row: usize, column: usize) -> iced::widget::Id {
+        self.id(&format!("table-cell-{row}-{column}"))
+    }
+
     /// Focuses the text editor of the active region (or the source).
     fn focus(&self) -> Task<EditorMsg> {
         operation::focus(self.id("active"))
     }
 
     pub fn update(&mut self, msg: EditorMsg, prefs: &EditorPrefs, effects: &mut Vec<Effect>) -> Task<EditorMsg> {
+        let task = match msg {
+            EditorMsg::DeferredInput(event) => {
+                self.deferred_input.push_back(event);
+                Task::none()
+            }
+            EditorMsg::ReplayedInput(messages) => {
+                let tasks = Task::batch(messages.into_iter().map(|m| self.update(m, prefs, effects)));
+                self.replaying_input = false;
+                tasks
+            }
+            msg => self.update_inner(msg, prefs, effects),
+        };
+        if self.vertical_entry.is_none()
+            && !self.replaying_input
+            && let Some(event) = self.deferred_input.pop_front()
+        {
+            self.replaying_input = true;
+            return task.chain(deferred_input::replay(self.id("deferred-input"), event));
+        }
+        task
+    }
+
+    fn update_inner(&mut self, msg: EditorMsg, prefs: &EditorPrefs, effects: &mut Vec<Effect>) -> Task<EditorMsg> {
         // After typing and moving with keys, the cursor stays in view; other
         // messages of these kinds (a key release, a modifier, the wheel) leave
         // the scrolling to the user.
@@ -350,6 +384,10 @@ impl Editor {
                     | EditorMsg::RightClicked(_)
                     | EditorMsg::Key(keyboard::Event::KeyPressed { .. })
             );
+        let line_end = match &msg {
+            EditorMsg::Live(LiveMsg::LineEnd { before_wrap, .. }) => Some(*before_wrap),
+            _ => None,
+        };
         // Typing, a command or the menu bar closes the right-click menu.
         if matches!(
             msg,
@@ -387,6 +425,13 @@ impl Editor {
             self.table_ui = TableUi::default();
         }
         let cursor_changed = self.cursor_state() != before;
+        let before_wrap = self.before_wrap;
+        if let Some(line_end) = line_end {
+            self.before_wrap = line_end;
+        } else if cursor_changed || interrupts_vertical {
+            self.before_wrap = false;
+        }
+        let cursor_changed = cursor_changed || self.before_wrap != before_wrap;
         if vertical_before.is_some()
             && vertical_before == self.vertical_entry
             && (interrupts_vertical || cursor_changed || !self.dialogs.is_empty())
@@ -401,9 +446,12 @@ impl Editor {
         // rendered until now is scrolled as far as it was then.
         let table_after = self.active_table_start();
         match table_after {
-            Some(start) if table_after != table_before || reveals => {
-                let from = self.table_x.filter(|t| t.0 == start && table_after != table_before).map(|t| t.1);
-                Task::batch([task, scroll::reveal_cell(self.id("active-cell"), self.id("table-scroll"), from)])
+            Some(start) if self.vertical_entry.is_none() && (table_after != table_before || reveals) => {
+                let entry_offset = vertical_before.and_then(|entry| entry.table_offset);
+                let from = entry_offset
+                    .or_else(|| self.table_x.filter(|t| t.0 == start && table_after != table_before).map(|t| t.1));
+                let target = self.id(if entry_offset.is_some() { "active" } else { "active-cell" });
+                Task::batch([task, scroll::reveal_cell(target, self.id("table-scroll"), from)])
             }
             _ => task,
         }
@@ -468,6 +516,7 @@ impl Editor {
     fn handle(&mut self, msg: EditorMsg, prefs: &EditorPrefs, effects: &mut Vec<Effect>) -> Task<EditorMsg> {
         match msg {
             EditorMsg::Key(event) => self.on_key(event, prefs, effects),
+            EditorMsg::DeferredInput(_) | EditorMsg::ReplayedInput(_) => unreachable!("handled before editor updates"),
             EditorMsg::Escape => self.on_escape(),
             EditorMsg::Rescaled(scale) => {
                 self.decoration_grid.scale.set(scale);
@@ -602,7 +651,7 @@ impl Editor {
             EditorMsg::Find(msg) => self.find_message(msg),
             EditorMsg::Live(msg) => self.live_message(msg, prefs),
             EditorMsg::VerticalHit { request, revision, fallback, hit } => {
-                self.vertical_hit(request, revision, fallback, hit)
+                self.vertical_hit(request, revision, fallback, hit, prefs)
             }
             EditorMsg::Table(msg) => self.table_message(msg, effects),
             EditorMsg::Assets(msg) => self.assets_message(msg, effects),

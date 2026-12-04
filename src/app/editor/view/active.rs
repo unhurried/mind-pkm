@@ -392,10 +392,7 @@ impl Editor {
                 .collect()
         };
         let body = |base: TextBase, w: f32, marks: Vec<(std::ops::Range<usize>, Color)>| -> Element<'a, EditorMsg> {
-            self.live_text(live, base, ctx, w, marks)
-                .vertical_entry(self.vertical_entry)
-                .key_binding(move |k| keys::binding(k, bind))
-                .into()
+            self.live_text(live, base, ctx, w, marks).key_binding(move |k| keys::binding(k, bind)).into()
         };
         let base = TextBase { size: ctx.size(1.0), font: APP_FONT, color: p.text };
         match &a.kind {
@@ -477,6 +474,8 @@ impl Editor {
         .colors(p.selection, base.color)
         .held(self.pressed())
         .marks(marks)
+        .vertical_entry(self.vertical_entry)
+        .before_wrap(self.before_wrap)
     }
 
     /// The table with the cursor, as a grid of cells; the cursor's cell is a
@@ -498,10 +497,15 @@ impl Editor {
         let widths = self.edited_widths(state, &cells, ctx, width);
         let EditedCells { mut live_cell, shown } = cells;
         let mut grid = Column::new();
+        let entry_row = self
+            .vertical_entry
+            .filter(|entry| entry.table_offset.is_none())
+            .map(|entry| if entry.down { 0 } else { shown.len().saturating_sub(1) });
         // `shown` has a cell for every cell of the table.
         for (r, row_shown) in shown.iter().enumerate() {
             let mut contents = Row::new();
             let mut frames = Row::new();
+            let mut column_start = 0.0;
             for (c, inlines) in row_shown.iter().enumerate() {
                 let cell_width = widths.widths.get(c).copied().unwrap_or(40.0);
                 let align_x = match t.align.get(c) {
@@ -518,7 +522,11 @@ impl Editor {
                             // The cell frame handles a press that activated
                             // this cell and any resulting cell range drag.
                             .held(false)
-                            .table_cell(align_x, state.range.is_some())
+                            .table_cell(
+                                align_x,
+                                state.range.is_some(),
+                                widths.scrolls.then_some(column_start + CELL_PADDING[1]),
+                            )
                             .key_binding(move |k| keys::binding(k, bind));
                         mouse_area(editor)
                             .on_enter(EditorMsg::Table(TableMsg::Entered(r, c)))
@@ -541,7 +549,9 @@ impl Editor {
                     Color::TRANSPARENT
                 };
                 // The whole cell (below its text too) takes the clicks.
-                let mut frame = mouse_area(cell_frame(cell_width, bg, p))
+                let frame = cell_frame(cell_width, bg, p);
+                let frame = if entry_row == Some(r) { frame.id(self.table_cell_id(r, c)) } else { frame };
+                let mut frame = mouse_area(frame)
                     .on_enter(EditorMsg::Table(TableMsg::Entered(r, c)))
                     .on_release(EditorMsg::Table(TableMsg::Released))
                     .on_right_press(EditorMsg::Table(TableMsg::Menu(r, c)));
@@ -549,6 +559,7 @@ impl Editor {
                     frame = frame.on_press(EditorMsg::CellPressed(r, c));
                 }
                 frames = frames.push(frame);
+                column_start += cell_width;
             }
             grid = grid.push(table_row(contents, frames));
         }

@@ -610,7 +610,8 @@ impl Page {
         };
         let (display, sel) = if let Some(state) = cell {
             let raw = &state.table.rows[state.cell.0][state.cell.1];
-            (Display::for_cell(raw, state.cell_sel.head.min(raw.len())), state.cell_sel)
+            let reveal = if reveal_at == usize::MAX { usize::MAX - 1 } else { state.cell_sel.head.min(raw.len()) };
+            (Display::for_cell(raw, reveal), state.cell_sel)
         } else if self.pending.is_some() || a.region.is_empty() {
             (Display::empty(a.region.start), self.sel)
         } else {
