@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.34.4](https://github.com/unhurried/mind-pkm/compare/v0.34.3...v0.34.4) (2026-12-04)
+
+### Bug Fixes
+
+* fix(editor): preserve nested list indentation on deletion ([d1368e4](https://github.com/unhurried/mind-pkm/commit/d1368e4))
+
 ## [0.34.3](https://github.com/unhurried/mind-pkm/compare/v0.34.2...v0.34.3) (2026-12-04)
 
 ### Bug Fixes
