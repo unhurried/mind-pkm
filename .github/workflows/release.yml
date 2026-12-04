@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: Full SHA of a commit on main to verify and recover
-        required: true
+        description: Full SHA to recover, or leave empty to process main
+        required: false
         type: string
 
 concurrency:
@@ -20,9 +20,12 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    outputs:
+      catch_up: ${{ steps.release.outputs.catch_up }}
     permissions:
       contents: write
-      pull-requests: write
+    env:
+      RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.commit != '' }}
     steps:
       # Keep the current workflow's scripts separate from the source being
       # recovered, so an older commit uses the current recovery logic.
@@ -32,11 +35,11 @@ jobs:
           path: workflow
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.commit || github.sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.commit || 'main' }}
           fetch-depth: 0
           path: source
       - name: Verify recovery target
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.commit != ''
         shell: bash
         working-directory: source
         env:
@@ -46,16 +49,15 @@ jobs:
           if [ "$(git rev-parse HEAD)" != "${TARGET,,}" ]; then echo 'Target is not a commit' >&2; exit 1; fi
           git fetch origin main
           git merge-base --is-ancestor HEAD FETCH_HEAD || { echo 'Target is not on main' >&2; exit 1; }
-      - uses: ./workflow/.github/actions/check
-        with:
-          directory: source
-      - name: Check release state
+      - name: Prepare release
         id: release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RECOVERY: ${{ github.event_name == 'workflow_dispatch' }}
-        run: python workflow/.github/scripts/release.py check
+        run: python workflow/.github/scripts/release.py prepare
+      - uses: ./workflow/.github/actions/check
+        with:
+          directory: source
       - name: Build
         if: steps.release.outputs.needed == 'true'
         working-directory: source
@@ -88,21 +90,26 @@ jobs:
           path: source/target/release/mind-pkm.exe
           retention-days: 3
           if-no-files-found: error
-      - name: Publish release and sync release PR label
+      - name: Publish or recover release
+        if: steps.release.outputs.needed == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RECOVERY: ${{ github.event_name == 'workflow_dispatch' }}
-        run: python workflow/.github/scripts/release.py publish
+          NEW_COMMIT: ${{ steps.release.outputs.new_commit }}
+        run: |
+          args=()
+          if [ "$NEW_COMMIT" = true ]; then args+=(--push-release-commit); fi
+          python workflow/.github/scripts/release.py publish "${args[@]}"
 
-  release-please:
-    # The release job creates the tag used as the baseline for the next version.
+  catch-up:
     needs: release
-    if: github.event_name == 'push'
+    # Recovery may have checked out an older tag. Reprocess the current main
+    # after that release succeeds, even if there are no further pushes.
+    if: needs.release.outputs.catch_up == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      issues: write
-      pull-requests: write
+      actions: write
     steps:
-      - uses: googleapis/release-please-action@v4
+      - run: gh workflow run release.yml --ref main --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

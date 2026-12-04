@@ -1,6 +1,6 @@
 # Commit and pull request messages
 
-Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for every commit you create. Write the subject as `type(scope): summary`, with the scope optional. Choose the type from the actual change because Release Please calculates the next version from the commit messages on `main`.
+Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for every commit you create. Write the subject as `type(scope): summary`, with the scope optional. Choose the type from the actual change because the Release workflow calculates the next version from the commit messages on `main`.
 
 - `feat` for a user-facing feature. Example `feat(editor): add CSV export`.
 - `fix` for a bug fix. Example `fix(editor): preserve cursor position on save`.
@@ -9,7 +9,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for e
 
 Use the same format for PR titles. When squash-merging, check that the final commit subject carries the appropriate type and that the final message preserves any breaking-change information. Before committing or merging, verify that the message describes the changes being included.
 
-Let Release Please update the package version in `Cargo.toml` and `Cargo.lock` through its release PR. Change these versions manually only when explicitly requested.
+The Release workflow publishes automatically after a push to `main` when the commits since the last release include a breaking change (major), `feat` (minor), or `fix` (patch). The highest applicable bump wins. The workflow updates `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` in a release commit. Change these versions manually only when explicitly requested.
 
 ## Completing tasks with file changes
 

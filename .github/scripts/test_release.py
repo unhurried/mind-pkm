@@ -1,5 +1,4 @@
 import importlib.util
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -16,7 +15,7 @@ class ReleaseStateTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.source = Path(self.temp.name)
-        (self.source / 'Cargo.toml').write_text('[package]\nversion = "1.2.3"\n')
+        (self.source / 'Cargo.toml').write_text('[package]\nname = "mind-pkm"\nversion = "1.2.3"\n')
         self.patches = [patch.object(release, 'SOURCE', self.source),
                         patch.object(release, 'run', return_value='a' * 40),
                         patch.dict(os.environ, {'RECOVERY': 'false'})]
@@ -60,7 +59,6 @@ class ReleaseStateTest(unittest.TestCase):
                  {'draft': True}, {'mind-pkm.exe'}, True)
         with patch.object(release, 'state', return_value=state), \
              patch.object(release, 'run') as command, \
-             patch.object(release, 'mark_release_pr_tagged') as mark_tagged, \
              patch.object(release.sys, 'argv', ['release.py', 'publish']), \
              patch.dict(os.environ, {'RECOVERY': 'true', 'GITHUB_REPOSITORY': 'owner/repo'}):
             release.main()
@@ -69,78 +67,126 @@ class ReleaseStateTest(unittest.TestCase):
         command.assert_any_call('gh', 'release', 'edit', 'v1.2.3',
                                 '--draft=false', '--latest=false')
         self.assertEqual(command.call_count, 2)
-        mark_tagged.assert_called_once_with('v1.2.3', 'a' * 40)
-
-    def test_complete_release_syncs_pr_for_tag_commit_without_republishing(self):
-        state = ('v1.2.3', 'a' * 40, 'b' * 40, {'draft': False},
-                 set(release.ASSETS), False)
-        with patch.object(release, 'state', return_value=state), \
-             patch.object(release, 'run') as command, \
-             patch.object(release, 'mark_release_pr_tagged') as mark_tagged, \
-             patch.object(release.sys, 'argv', ['release.py', 'publish']), \
-             patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo'}):
-            release.main()
-        command.assert_not_called()
-        mark_tagged.assert_called_once_with('v1.2.3', 'b' * 40)
 
 
-class ReleasePrLabelTest(unittest.TestCase):
+
+class AutomaticReleaseTest(unittest.TestCase):
     def setUp(self):
-        self.commit = 'b' * 40
-        self.pr = {
-            'number': 13,
-            'merged_at': '2026-12-04T12:21:58Z',
-            'merge_commit_sha': self.commit,
-            'base': {'ref': 'main'},
-            'title': 'chore(main): release 1.2.3',
-            'labels': [{'name': release.PENDING_LABEL}],
-        }
-        env = patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo'})
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.source = Path(temp.name) / 'source'
+        self.source.mkdir()
+        self.output = Path(temp.name) / 'output'
+        source = patch.object(release, 'SOURCE', self.source)
+        source.start()
+        self.addCleanup(source.stop)
+        env = patch.dict(os.environ, {
+            'RECOVERY': 'false',
+            'GITHUB_OUTPUT': str(self.output),
+            'GITHUB_REPOSITORY': 'owner/repo',
+            'GITHUB_SERVER_URL': 'https://github.com',
+        })
         env.start()
         self.addCleanup(env.stop)
+        self.git('init', '-b', 'main')
+        self.git('config', 'user.name', 'Test')
+        self.git('config', 'user.email', 'test@example.com')
+        self.manifest = self.source / 'Cargo.toml'
+        self.lockfile = self.source / 'Cargo.lock'
+        self.changelog = self.source / 'CHANGELOG.md'
+        self.manifest.write_text('[package]\nname = "mind-pkm"\nversion = "0.34.2"\n')
+        self.lockfile.write_text('[[package]]\nname = "mind-pkm"\nversion = "0.34.2"\n'
+                                 '\n[[package]]\nname = "other"\nversion = "0.34.2"\n')
+        self.changelog.write_text('# Changelog\n\n## 0.34.2\n')
+        self.git('add', '.')
+        self.commit('chore(release): 0.34.2')
+        self.baseline = self.git('rev-parse', 'HEAD')
+        self.remote = Path(temp.name) / 'remote.git'
+        self.git('init', '--bare', '-b', 'main', str(self.remote))
+        self.git('remote', 'add', 'origin', str(self.remote))
+        self.git('tag', 'v0.34.2')
+        self.git('push', 'origin', 'main', 'v0.34.2')
 
-    def test_creates_missing_label_then_adds_it_before_removing_pending(self):
-        added = json.dumps([{'name': release.TAGGED_LABEL}, *self.pr['labels']])
-        with patch.object(release, 'api', side_effect=[[self.pr], None]) as api, \
-             patch.object(release, 'run', side_effect=['', added, '']) as command:
-            release.mark_release_pr_tagged('v1.2.3', self.commit)
-        self.assertEqual(api.call_args_list[0].args,
-                         (f'/repos/owner/repo/commits/{self.commit}/pulls?per_page=100',))
-        self.assertEqual([call.args[2:5] for call in command.call_args_list], [
-            ('--method', 'POST', 'repos/owner/repo/labels'),
-            ('--method', 'POST', 'repos/owner/repo/issues/13/labels'),
-            ('--method', 'DELETE',
-             'repos/owner/repo/issues/13/labels/autorelease%3A%20pending'),
-        ])
+    def git(self, *args):
+        return release.run('git', *args, cwd=self.source)
 
-    def test_retry_removes_pending_when_tagged_is_already_present(self):
-        self.pr['labels'].append({'name': release.TAGGED_LABEL})
-        with patch.object(release, 'api', return_value=[self.pr]), \
-             patch.object(release, 'run') as command:
-            release.mark_release_pr_tagged('v1.2.3', self.commit)
-        command.assert_called_once_with(
-            'gh', 'api', '--method', 'DELETE',
-            'repos/owner/repo/issues/13/labels/autorelease%3A%20pending')
+    def commit(self, message):
+        self.git('commit', '--allow-empty', '-m', message)
 
-    def test_ignores_unrelated_prs_and_prs_without_pending(self):
-        related = [
-            {**self.pr, 'merged_at': None},
-            {**self.pr, 'merge_commit_sha': 'c' * 40},
-            {**self.pr, 'base': {'ref': 'other'}},
-            {**self.pr, 'title': 'chore(main): release 1.2.4'},
-            {**self.pr, 'labels': [{'name': release.TAGGED_LABEL}]},
-        ]
-        with patch.object(release, 'api', return_value=related), \
-             patch.object(release, 'run') as command:
-            release.mark_release_pr_tagged('v1.2.3', self.commit)
-        command.assert_not_called()
+    def prepare(self, info=({'draft': False}, set(release.ASSETS))):
+        with patch.object(release, 'release_info', return_value=info):
+            release.prepare()
+        return dict(line.split('=') for line in self.output.read_text().splitlines())
 
-    def test_keeps_pending_if_github_does_not_add_tagged_label(self):
-        with patch.object(release, 'api', side_effect=[[self.pr], {'name': release.TAGGED_LABEL}]), \
-             patch.object(release, 'run', return_value=json.dumps(self.pr['labels'])) as command:
-            with self.assertRaisesRegex(RuntimeError, 'Could not add'):
-                release.mark_release_pr_tagged('v1.2.3', self.commit)
-        command.assert_called_once()
+    def test_docs_only_checks_without_preparing_a_release(self):
+        self.commit('docs: update the guide')
+        head = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.prepare(), {
+            'needed': 'false', 'new_commit': 'false', 'catch_up': 'false',
+        })
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+
+    def test_fix_prepares_patch_and_updates_only_the_project_version(self):
+        self.commit('fix(editor): retain the selection')
+        self.assertEqual(self.prepare(), {
+            'needed': 'true', 'new_commit': 'true', 'catch_up': 'false',
+        })
+        self.assertEqual(self.git('log', '-1', '--format=%s'), 'chore(release): 0.34.3')
+        self.assertIn('version = "0.34.3"', self.manifest.read_text())
+        self.assertIn('name = "other"\nversion = "0.34.2"', self.lockfile.read_text())
+        self.assertIn('fix(editor): retain the selection', self.changelog.read_text())
+
+    def test_feature_takes_precedence_over_fix(self):
+        self.commit('feat: add page search')
+        self.commit('fix: retain the selection')
+        self.prepare()
+        self.assertIn('version = "0.35.0"', self.manifest.read_text())
+
+    def test_breaking_header_or_footer_overrides_feature(self):
+        self.commit('feat: add page search')
+        self.commit('refactor(storage)!: change the workspace layout')
+        self.commit('fix: migrate the workspace\n\nBREAKING CHANGE: old layouts must migrate')
+        self.prepare()
+        self.assertIn('version = "1.0.0"', self.manifest.read_text())
+        self.assertIn('### Breaking Changes', self.changelog.read_text())
+        self.assertIn('refactor(storage)!:', self.changelog.read_text())
+        self.assertIn('fix: migrate the workspace', self.changelog.read_text())
+
+    def test_pending_release_uses_original_tag_then_rechecks_main(self):
+        self.commit('fix: retain the selection')
+        self.assertEqual(self.prepare(({'draft': True}, set())), {
+            'needed': 'true', 'new_commit': 'false', 'catch_up': 'true',
+        })
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.baseline)
+
+    def test_publishes_the_signed_release_commit_and_tag_together(self):
+        self.commit('fix: retain the selection')
+        self.prepare()
+        head = self.git('rev-parse', 'HEAD')
+        with patch.object(release, 'release_info', return_value=(None, set())), \
+             patch.object(release, 'publish_release') as publish, \
+             patch.object(release.sys, 'argv', ['release.py', 'publish', '--push-release-commit']):
+            release.main()
+        refs = self.git('ls-remote', 'origin', 'refs/heads/main', 'refs/tags/v0.34.3')
+        self.assertEqual(refs.splitlines(), [f'{head}\trefs/heads/main',
+                                             f'{head}\trefs/tags/v0.34.3'])
+        publish.assert_called_once_with('v0.34.3', head, head, None, set())
+
+    def test_concurrent_push_does_not_leave_an_unpublished_tag(self):
+        self.commit('fix: retain the selection')
+        source = self.git('rev-parse', 'HEAD')
+        self.prepare()
+        self.git('checkout', '--detach', source)
+        self.commit('docs: advance main during the build')
+        self.git('push', 'origin', 'HEAD:main')
+        self.git('checkout', 'main')
+        with patch.object(release, 'release_info', return_value=(None, set())), \
+             patch.object(release, 'publish_release') as publish, \
+             patch.object(release.sys, 'argv', ['release.py', 'publish', '--push-release-commit']):
+            with self.assertRaises(release.subprocess.CalledProcessError):
+                release.main()
+        self.assertIsNone(release.tag_commit('v0.34.3'))
+        publish.assert_not_called()
 
 
 if __name__ == '__main__':

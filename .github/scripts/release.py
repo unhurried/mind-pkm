@@ -1,4 +1,5 @@
-"""Inspect and recover a GitHub release without overwriting existing assets."""
+"""Prepare, publish, and recover signed releases."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -14,12 +15,15 @@ ASSETS = {
     'mind-pkm.exe': SOURCE / 'target/release/mind-pkm.exe',
     'codesign.cer': SOURCE / 'assets/codesign.cer',
 }
-PENDING_LABEL = 'autorelease: pending'
-TAGGED_LABEL = 'autorelease: tagged'
+VERSION = re.compile(r'(?m)^(\[package\]\nname = "mind-pkm"\nversion = )"([0-9]+\.[0-9]+\.[0-9]+)"$')
+LOCK_VERSION = re.compile(r'(?m)^(\[\[package\]\]\nname = "mind-pkm"\nversion = )"([0-9]+\.[0-9]+\.[0-9]+)"$')
+CONVENTIONAL = re.compile(r'^([a-z][a-z0-9-]*)(?:\([^\n)]+\))?(!)?: \S')
+BREAKING = re.compile(r'(?m)^(?:BREAKING CHANGE|BREAKING-CHANGE): \S')
 
 
 def run(*args, cwd=None):
-    return subprocess.run(args, cwd=cwd, check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
+    return subprocess.run(args, cwd=cwd, check=True, encoding='utf-8',
+                          stdout=subprocess.PIPE).stdout.strip()
 
 
 def api(path):
@@ -69,12 +73,12 @@ def tag_commit(tag):
     return entries.get(ref + '^{}', entries.get(ref))
 
 
-def state():
+def state(*, resume=False):
     manifest = (SOURCE / 'Cargo.toml').read_text(encoding='utf-8')
-    match = re.search(r'^version = "([0-9A-Za-z.+-]+)"$', manifest, re.MULTILINE)
+    match = VERSION.search(manifest)
     if not match:
         raise RuntimeError('No package version in Cargo.toml')
-    tag = 'v' + match.group(1)
+    tag = 'v' + match.group(2)
     commit = run('git', 'rev-parse', 'HEAD', cwd=SOURCE)
     tagged = tag_commit(tag)
     release, assets = release_info(tag)
@@ -82,9 +86,91 @@ def state():
     complete = release is not None and not release['draft'] and set(ASSETS) <= assets
     if tagged is None and release is not None:
         raise RuntimeError(f'{tag} has a release but no tag')
-    if tagged and tagged != commit and (recovery or not complete):
+    if tagged and tagged != commit and (recovery or (not complete and not resume)):
         raise RuntimeError(f'{tag} points to {tagged}, not {commit}; refusing to modify it')
     return tag, commit, tagged, release, assets, not complete
+
+
+def release_changes(previous):
+    entries = run('git', 'log', '-z', '--encoding=UTF-8', '--format=%h%x00%B',
+                  f'{previous}..HEAD', cwd=SOURCE).split('\0')
+    groups = {3: [], 2: [], 1: []}
+    for sha, message in zip(entries[::2], entries[1::2]):
+        subject = message.split('\n', 1)[0]
+        match = CONVENTIONAL.match(subject)
+        if not match:
+            continue
+        if match.group(2) or BREAKING.search(message):
+            groups[3].append((sha, subject))
+        elif match.group(1) == 'feat':
+            groups[2].append((sha, subject))
+        elif match.group(1) == 'fix':
+            groups[1].append((sha, subject))
+    return groups
+
+
+def prepare_release_commit(tag, groups):
+    major, minor, patch = map(int, tag[1:].split('.'))
+    if groups[3]:
+        version = f'{major + 1}.0.0'
+    elif groups[2]:
+        version = f'{major}.{minor + 1}.0'
+    else:
+        version = f'{major}.{minor}.{patch + 1}'
+
+    files = {}
+    for name, pattern in [('Cargo.toml', VERSION), ('Cargo.lock', LOCK_VERSION)]:
+        path = SOURCE / name
+        current = path.read_text(encoding='utf-8')
+        matches = list(pattern.finditer(current))
+        if len(matches) != 1 or matches[0].group(2) != tag[1:]:
+            raise RuntimeError(f'{name} does not contain the current Mind PKM version {tag[1:]}')
+        files[path] = pattern.sub(lambda match: f'{match.group(1)}"{version}"', current)
+
+    repo_url = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']
+    date = datetime.now(timezone.utc).date().isoformat()
+    lines = [f'## [{version}]({repo_url}/compare/{tag}...v{version}) ({date})']
+    for level, heading in [(3, 'Breaking Changes'), (2, 'Features'), (1, 'Bug Fixes')]:
+        if groups[level]:
+            lines.extend(['', f'### {heading}', ''])
+            lines.extend(f'* {subject} ([{sha}]({repo_url}/commit/{sha}))'
+                         for sha, subject in groups[level])
+    changelog = SOURCE / 'CHANGELOG.md'
+    header, body = changelog.read_text(encoding='utf-8').split('\n', 1)
+    files[changelog] = f'{header}\n\n' + '\n'.join(lines) + '\n\n' + body.lstrip('\n')
+
+    for path, contents in files.items():
+        path.write_text(contents, encoding='utf-8', newline='\n')
+    run('git', 'add', '--', *(path.name for path in files), cwd=SOURCE)
+    run('git', '-c', 'user.name=github-actions[bot]',
+        '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com',
+        'commit', '-m', f'chore(release): {version}', cwd=SOURCE)
+    print(f'Prepared v{version}')
+
+
+def prepare():
+    recovery = os.environ.get('RECOVERY') == 'true'
+    tag, commit, tagged, _, _, needed = state(resume=not recovery)
+    new_commit = False
+    catch_up = False
+    if not recovery:
+        if tagged is None:
+            raise RuntimeError(f'{tag} is missing its baseline tag; recover the release first')
+        if tagged != commit:
+            run('git', 'merge-base', '--is-ancestor', tagged, commit, cwd=SOURCE)
+        if needed and tagged != commit:
+            run('git', 'checkout', '--detach', tagged, cwd=SOURCE)
+            catch_up = True
+        if not needed:
+            groups = release_changes(tagged)
+            needed = new_commit = any(groups.values())
+            if new_commit:
+                prepare_release_commit(tag, groups)
+            else:
+                print(f'No changes requiring a release since {tag}')
+    with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+        for key, value in [('needed', needed), ('new_commit', new_commit), ('catch_up', catch_up)]:
+            output.write(f'{key}={str(value).lower()}\n')
 
 
 def publish_release(tag, commit, tagged, release, assets):
@@ -105,37 +191,10 @@ def publish_release(tag, commit, tagged, release, assets):
         run(*args)
 
 
-def mark_release_pr_tagged(tag, tagged):
-    repo = os.environ['GITHUB_REPOSITORY']
-    related = api(f'/repos/{repo}/commits/{tagged}/pulls?per_page=100')
-    if related is None:
-        raise RuntimeError(f'Cannot list pull requests for {tag} at {tagged}')
-    for pr in related:
-        if (not pr['merged_at'] or pr['merge_commit_sha'] != tagged
-                or pr['base']['ref'] != 'main'
-                or pr['title'] != f'chore(main): release {tag[1:]}'):
-            continue
-        labels = {label['name'] for label in pr['labels']}
-        if PENDING_LABEL not in labels:
-            continue
-        if TAGGED_LABEL not in labels:
-            tagged_label_path = urllib.parse.quote(TAGGED_LABEL, safe='')
-            if api(f'/repos/{repo}/labels/{tagged_label_path}') is None:
-                run('gh', 'api', '--method', 'POST', f'repos/{repo}/labels',
-                    '-f', f'name={TAGGED_LABEL}', '-f', 'color=ededed')
-            added = json.loads(run('gh', 'api', '--method', 'POST',
-                                   f'repos/{repo}/issues/{pr["number"]}/labels',
-                                   '-f', f'labels[]={TAGGED_LABEL}'))
-            if TAGGED_LABEL not in {label['name'] for label in added}:
-                raise RuntimeError(f'Could not add {TAGGED_LABEL} to PR #{pr["number"]}')
-        # Add first, so a failed update leaves the PR discoverable on retry.
-        pending_label_path = urllib.parse.quote(PENDING_LABEL, safe='')
-        run('gh', 'api', '--method', 'DELETE',
-            f'repos/{repo}/issues/{pr["number"]}/labels/{pending_label_path}')
-        print(f'Marked release PR #{pr["number"]} as tagged for {tag}')
-
-
 def main():
+    if sys.argv[1] == 'prepare':
+        prepare()
+        return
     tag, commit, tagged, release, assets, needed = state()
     print(f'{tag} at {commit}: ' + ('release needed' if needed else 'already complete'))
     if sys.argv[1] == 'check':
@@ -143,11 +202,20 @@ def main():
             output.write(f'needed={str(needed).lower()}\n')
         return
     if sys.argv[1] != 'publish':
-        raise ValueError('Expected check or publish')
+        raise ValueError('Expected prepare, check, or publish')
     os.environ['GH_REPO'] = os.environ['GITHUB_REPOSITORY']
-    if needed:
-        publish_release(tag, commit, tagged, release, assets)
-    mark_release_pr_tagged(tag, tagged or commit)
+    push_release_commit = '--push-release-commit' in sys.argv[2:]
+    if push_release_commit and tagged is not None:
+        raise RuntimeError(f'{tag} already exists')
+    if not needed:
+        return
+    if push_release_commit:
+        # If main moved during the build, push neither ref. Its queued run can
+        # prepare a release from the newer source.
+        run('git', 'push', '--atomic', 'origin', 'HEAD:refs/heads/main',
+            f'HEAD:refs/tags/{tag}', cwd=SOURCE)
+        tagged = commit
+    publish_release(tag, commit, tagged, release, assets)
 
 
 if __name__ == '__main__':
