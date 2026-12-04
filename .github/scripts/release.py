@@ -14,6 +14,8 @@ ASSETS = {
     'mind-pkm.exe': SOURCE / 'target/release/mind-pkm.exe',
     'codesign.cer': SOURCE / 'assets/codesign.cer',
 }
+PENDING_LABEL = 'autorelease: pending'
+TAGGED_LABEL = 'autorelease: tagged'
 
 
 def run(*args, cwd=None):
@@ -85,18 +87,7 @@ def state():
     return tag, commit, tagged, release, assets, not complete
 
 
-def main():
-    tag, commit, tagged, release, assets, needed = state()
-    print(f'{tag} at {commit}: ' + ('release needed' if needed else 'already complete'))
-    if sys.argv[1] == 'check':
-        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-            output.write(f'needed={str(needed).lower()}\n')
-        return
-    if sys.argv[1] != 'publish':
-        raise ValueError('Expected check or publish')
-    if not needed:
-        return
-    os.environ['GH_REPO'] = os.environ['GITHUB_REPOSITORY']
+def publish_release(tag, commit, tagged, release, assets):
     if tagged is None:
         # Creating the ref explicitly fails on a race instead of moving a tag.
         run('gh', 'api', '--method', 'POST', 'repos/{owner}/{repo}/git/refs',
@@ -112,6 +103,51 @@ def main():
         if os.environ.get('RECOVERY') == 'true':
             args.append('--latest=false')
         run(*args)
+
+
+def mark_release_pr_tagged(tag, tagged):
+    repo = os.environ['GITHUB_REPOSITORY']
+    related = api(f'/repos/{repo}/commits/{tagged}/pulls?per_page=100')
+    if related is None:
+        raise RuntimeError(f'Cannot list pull requests for {tag} at {tagged}')
+    for pr in related:
+        if (not pr['merged_at'] or pr['merge_commit_sha'] != tagged
+                or pr['base']['ref'] != 'main'
+                or pr['title'] != f'chore(main): release {tag[1:]}'):
+            continue
+        labels = {label['name'] for label in pr['labels']}
+        if PENDING_LABEL not in labels:
+            continue
+        if TAGGED_LABEL not in labels:
+            tagged_label_path = urllib.parse.quote(TAGGED_LABEL, safe='')
+            if api(f'/repos/{repo}/labels/{tagged_label_path}') is None:
+                run('gh', 'api', '--method', 'POST', f'repos/{repo}/labels',
+                    '-f', f'name={TAGGED_LABEL}', '-f', 'color=ededed')
+            added = json.loads(run('gh', 'api', '--method', 'POST',
+                                   f'repos/{repo}/issues/{pr["number"]}/labels',
+                                   '-f', f'labels[]={TAGGED_LABEL}'))
+            if TAGGED_LABEL not in {label['name'] for label in added}:
+                raise RuntimeError(f'Could not add {TAGGED_LABEL} to PR #{pr["number"]}')
+        # Add first, so a failed update leaves the PR discoverable on retry.
+        pending_label_path = urllib.parse.quote(PENDING_LABEL, safe='')
+        run('gh', 'api', '--method', 'DELETE',
+            f'repos/{repo}/issues/{pr["number"]}/labels/{pending_label_path}')
+        print(f'Marked release PR #{pr["number"]} as tagged for {tag}')
+
+
+def main():
+    tag, commit, tagged, release, assets, needed = state()
+    print(f'{tag} at {commit}: ' + ('release needed' if needed else 'already complete'))
+    if sys.argv[1] == 'check':
+        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+            output.write(f'needed={str(needed).lower()}\n')
+        return
+    if sys.argv[1] != 'publish':
+        raise ValueError('Expected check or publish')
+    os.environ['GH_REPO'] = os.environ['GITHUB_REPOSITORY']
+    if needed:
+        publish_release(tag, commit, tagged, release, assets)
+    mark_release_pr_tagged(tag, tagged or commit)
 
 
 if __name__ == '__main__':

@@ -22,6 +22,7 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+      pull-requests: write
     steps:
       # Keep the current workflow's scripts separate from the source being
       # recovered, so an older commit uses the current recovery logic.
@@ -87,8 +88,7 @@ jobs:
           path: source/target/release/mind-pkm.exe
           retention-days: 3
           if-no-files-found: error
-      - name: Publish or recover release
-        if: steps.release.outputs.needed == 'true'
+      - name: Publish release and sync release PR label
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
