@@ -2902,7 +2902,7 @@ dependencies = [
 
 [[package]]
 name = "mind-pkm"
-version = "0.35.0"
+version = "0.35.1"
 dependencies = [
  "ammonia",
  "arboard",

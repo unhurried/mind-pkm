@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.1](https://github.com/unhurried/mind-pkm/compare/v0.35.0...v0.35.1) (2026-12-05)
+
+### Bug Fixes
+
+* fix(editor): show paragraph menu for selected blocks ([cb0d658](https://github.com/unhurried/mind-pkm/commit/cb0d658))
+* fix(editor): preserve list hierarchy on conversion ([206c967](https://github.com/unhurried/mind-pkm/commit/206c967))
+
 ## [0.35.0](https://github.com/unhurried/mind-pkm/compare/v0.34.4...v0.35.0) (2026-12-05)
 
 ### Features
