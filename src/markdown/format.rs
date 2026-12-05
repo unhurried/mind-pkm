@@ -324,9 +324,8 @@ pub enum ListKind {
     Task,
 }
 
-/// Makes the blocks within `range` items of the requested list, or paragraphs
-/// when they all already are items of that kind of list.
-pub fn toggle_list(text: &str, doc: &Document, range: Range<usize>, kind: ListKind) -> Edited {
+/// Changes the kind of selected list items, preserving their descendants.
+pub fn toggle_list(text: &str, doc: &Document, range: Range<usize>, sel: Sel, kind: ListKind) -> Edited {
     let blocks: Vec<&super::parse::Block> = doc
         .blocks
         .iter()
@@ -340,6 +339,38 @@ pub fn toggle_list(text: &str, doc: &Document, range: Range<usize>, kind: ListKi
         };
         let t = splice(text, range.start..range.start, marker);
         return Edited { text: t, sel: Sel::caret(range.start + marker.len()), pending: None };
+    }
+    // Change list markers in place, including the indentation of every line
+    // belonging to each changed item. A marker's width is the content column
+    // for its descendants, independent of the task checkbox.
+    let has_list = blocks.iter().any(|b| matches!(b.kind, BlockKind::ListItem(_)));
+    if !has_list && !blocks[0].outer.is_empty() && blocks.iter().all(|b| b.outer == blocks[0].outer) {
+        if let Some(edited) =
+            super::edit::nested_blocks(text, doc, range.clone(), sel, |inner, parsed, selected, cursor| {
+                Some(toggle_list(inner, parsed, selected, cursor, kind))
+            })
+        {
+            return edited;
+        }
+    }
+    let flat_toggle = has_list
+        && blocks.iter().all(|b| match &b.kind {
+            BlockKind::ListItem(i) => {
+                (match kind {
+                    ListKind::Ordered => i.number.is_some() && i.task.is_none(),
+                    ListKind::Bullet => i.number.is_none() && i.task.is_none(),
+                    ListKind::Task => i.task.is_some(),
+                }) && i.depth == 0
+                    && b.outer.is_empty()
+                    && !doc
+                        .blocks
+                        .iter()
+                        .any(|child| child.range.start > b.range.start && child.range.start < i.subtree_end)
+            }
+            _ => false,
+        });
+    if has_list && !flat_toggle {
+        return convert_list_items(text, doc, &blocks, sel, kind);
     }
     let span = blocks[0].range.start..blocks[blocks.len() - 1].range.end;
     let is_kind = |b: &&super::parse::Block| match &b.kind {
@@ -379,6 +410,78 @@ pub fn toggle_list(text: &str, doc: &Document, range: Range<usize>, kind: ListKi
     let new = parts.join(if all { "\n\n" } else { "\n" });
     let t = splice(text, span.clone(), &new);
     Edited { text: t, sel: Sel::caret(span.start + new.len()), pending: None }
+}
+
+/// Convert selected items without rebuilding their subtrees. Offsets in the
+/// edit list refer to the original document, so nested changes compose.
+fn convert_list_items(text: &str, doc: &Document, blocks: &[&super::parse::Block], sel: Sel, kind: ListKind) -> Edited {
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    let mut number = 0usize;
+    let mut previous: Option<(usize, Vec<usize>)> = None;
+    for b in blocks {
+        let BlockKind::ListItem(item) = &b.kind else { continue };
+        let line = line_range(text, b.range.start);
+        let kinds = b.outer.iter().map(|&i| doc.containers[i].kind);
+        let prefix = super::parse::prefix_len(&text[line.clone()], kinds);
+        let Some(marker) = line_marker(&text[line.start + prefix..line.end]) else { continue };
+        let marker_end = marker.task.as_ref().map_or(marker.end, |r| r.start);
+        if previous.as_ref().is_some_and(|(depth, outer)| *depth == item.depth && *outer == b.outer) {
+            number += 1;
+        } else {
+            number = 1;
+        }
+        previous = Some((item.depth, b.outer.clone()));
+        let replacement = match kind {
+            ListKind::Ordered => format!("{number}. "),
+            ListKind::Bullet => "- ".to_string(),
+            ListKind::Task if item.task == Some(true) => "- [x] ".to_string(),
+            ListKind::Task => "- [ ] ".to_string(),
+        };
+        let old_width = marker_end - marker.indent;
+        let width = if kind == ListKind::Task { 2 } else { replacement.len() };
+        let delta = width as isize - old_width as isize;
+        let start = line.start + prefix + marker.indent;
+        // Switching away from a task removes its checkbox as well.
+        edits.push((start..line.start + prefix + marker.end, replacement));
+        if delta == 0 {
+            continue;
+        }
+        let mut pos = (line.end + 1).min(text.len());
+        while pos < item.subtree_end && pos < text.len() {
+            let end = line_range(text, pos).end;
+            let source = &text[pos..end];
+            let outer = super::parse::prefix_len(source, b.outer.iter().map(|&i| doc.containers[i].kind));
+            let at = (outer + marker.indent).min(source.len());
+            if !source.trim().is_empty() {
+                if delta > 0 {
+                    edits.push((pos + at..pos + at, " ".repeat(delta as usize)));
+                } else {
+                    let available = source[at..].bytes().take_while(|&c| c == b' ').count();
+                    let n = available.min((-delta) as usize);
+                    edits.push((pos + at..pos + at + n, String::new()));
+                }
+            }
+            pos = (end + 1).min(text.len());
+        }
+    }
+    edits.sort_by_key(|(r, _)| (r.start, r.end));
+    let map = |offset: usize| {
+        let mut mapped = offset as isize;
+        for (r, replacement) in &edits {
+            if offset >= r.end {
+                mapped += replacement.len() as isize - r.len() as isize;
+            } else if offset > r.start {
+                mapped += replacement.len() as isize - (offset - r.start) as isize;
+            }
+        }
+        mapped.max(0) as usize
+    };
+    let selection = Sel { anchor: map(sel.anchor), head: map(sel.head) };
+    let mut result = text.to_string();
+    for (range, replacement) in edits.into_iter().rev() {
+        result.replace_range(range, &replacement);
+    }
+    Edited { text: result, sel: selection, pending: None }
 }
 
 /// Removes inline formatting (emphasis, strikethrough, highlight, code,
@@ -762,13 +865,13 @@ mod tests {
     fn lists() {
         let text = "one\n\ntwo\nmore";
         let doc = Document::parse(text);
-        let e = toggle_list(text, &doc, 0..text.len(), ListKind::Bullet);
+        let e = toggle_list(text, &doc, 0..text.len(), Sel::caret(0), ListKind::Bullet);
         assert_eq!(e.text, "- one\n- two\n  more");
         let doc = Document::parse(&e.text);
-        let e2 = toggle_list(&e.text, &doc, 0..e.text.len(), ListKind::Ordered);
+        let e2 = toggle_list(&e.text, &doc, 0..e.text.len(), Sel::caret(0), ListKind::Ordered);
         assert_eq!(e2.text, "1. one\n2. two\n   more");
         let doc = Document::parse(&e2.text);
-        let e3 = toggle_list(&e2.text, &doc, 0..e2.text.len(), ListKind::Ordered);
+        let e3 = toggle_list(&e2.text, &doc, 0..e2.text.len(), Sel::caret(0), ListKind::Ordered);
         assert_eq!(e3.text, "one\n\ntwo\nmore");
     }
 
@@ -776,13 +879,107 @@ mod tests {
     fn task_lists_toggle_and_convert() {
         let convert = |text: &str, kind| {
             let doc = Document::parse(text);
-            toggle_list(text, &doc, 0..text.len(), kind).text
+            toggle_list(text, &doc, 0..text.len(), Sel::caret(0), kind).text
         };
         assert_eq!(convert("one\n\ntwo\nmore", ListKind::Task), "- [ ] one\n- [ ] two\n  more");
         assert_eq!(convert("- [x] one\n- [ ] two", ListKind::Task), "one\n\ntwo");
         assert_eq!(convert("- one\n- [x] two", ListKind::Task), "- [ ] one\n- [x] two");
         assert_eq!(convert("- [x] one", ListKind::Bullet), "- one");
         assert_eq!(convert("1. one", ListKind::Task), "- [ ] one");
+    }
+
+    #[test]
+    fn list_conversion_preserves_nested_items_and_contents() {
+        let convert = |text: &str, selected: &str, ordered| {
+            let doc = Document::parse(text);
+            let start = text.find(selected).unwrap();
+            let b = doc.blocks.iter().find(|b| b.range.contains(&start)).unwrap();
+            toggle_list(
+                text,
+                &doc,
+                b.range.clone(),
+                Sel::caret(start),
+                if ordered { ListKind::Ordered } else { ListKind::Bullet },
+            )
+            .text
+        };
+        assert_eq!(convert("- a\n  - b\n    - c\n- d\n", "a", true), "1. a\n   - b\n     - c\n- d\n");
+        assert_eq!(convert("- a\n  - b\n    - c\n- d\n", "b", true), "- a\n  1. b\n     - c\n- d\n");
+        assert_eq!(convert("10. a\n    - b\n    ```\n    x\n    ```\n", "a", false), "- a\n  - b\n  ```\n  x\n  ```\n");
+        assert_eq!(convert("> - [x] a\n>   - b\n", "a", true), "> 1. a\n>    - b\n");
+    }
+
+    #[test]
+    fn conversions_across_kinds_and_depths_keep_the_list_tree() {
+        let samples = [
+            "- a\n  - b\n    - c\n- d\n",
+            "1. a\n   1. b\n      1. c\n2. d\n",
+            "- [ ] a\n  - [x] b\n    - [ ] c\n- [ ] d\n",
+        ];
+        for text in samples {
+            for kind in [ListKind::Ordered, ListKind::Bullet, ListKind::Task] {
+                for selected in ["a", "b", "c", "d"] {
+                    let doc = Document::parse(text);
+                    let pos = text.find(selected).unwrap();
+                    let block = doc.blocks.iter().find(|b| b.range.contains(&pos)).unwrap();
+                    let out = toggle_list(text, &doc, block.range.clone(), Sel::caret(pos), kind);
+                    let parsed = Document::parse(&out.text);
+                    let depths: Vec<_> = parsed
+                        .blocks
+                        .iter()
+                        .filter_map(|b| match &b.kind {
+                            BlockKind::ListItem(i) => Some(i.depth),
+                            _ => None,
+                        })
+                        .collect();
+                    // Toggling an isolated top-level leaf off is the existing menu behavior.
+                    if selected != "d"
+                        || !matches!((text, kind), (t, ListKind::Bullet) if t.starts_with("- a"))
+                            && !matches!((text, kind), (t, ListKind::Ordered) if t.starts_with("1. a"))
+                            && !matches!((text, kind), (t, ListKind::Task) if t.starts_with("- [ ] a"))
+                    {
+                        assert_eq!(depths, [0, 1, 2, 0], "{text:?}: {selected} -> {:?}", out.text);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nested_task_conversion_keeps_parentage_and_checked_state() {
+        let text = "1. a\n   - [x] b\n     - c\n2. d\n";
+        let doc = Document::parse(text);
+        let e = toggle_list(text, &doc, 0..text.len(), Sel::caret(text.find('b').unwrap()), ListKind::Task);
+        assert_eq!(e.text, "- [ ] a\n  - [x] b\n    - [ ] c\n- [ ] d\n");
+        let doc = Document::parse(&e.text);
+        let depths: Vec<_> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::ListItem(i) => Some((i.depth, i.task)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(depths, [(0, Some(false)), (1, Some(true)), (2, Some(false)), (0, Some(false))]);
+    }
+
+    #[test]
+    fn converting_a_selection_at_multiple_depths_preserves_hierarchy() {
+        let text = "- a\n  - b\n    - [x] c\n- d\n";
+        let doc = Document::parse(text);
+        let e = toggle_list(text, &doc, 0..text.len(), Sel::caret(text.find('c').unwrap()), ListKind::Ordered);
+        assert_eq!(e.text, "1. a\n   1. b\n      1. c\n1. d\n");
+        assert_eq!(&e.text[e.sel.head..e.sel.head + 1], "c");
+        let parsed = Document::parse(&e.text);
+        let depths: Vec<_> = parsed
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::ListItem(i) => Some(i.depth),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(depths, [0, 1, 2, 0]);
     }
 
     #[test]

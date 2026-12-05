@@ -85,15 +85,14 @@ impl Editor {
                 self.edit_region(|text, doc, region, sel| format::step_heading(text, doc, region, sel, false))
             }
             C::Quote => self.edit_blocks(false, |text, _doc, range, sel| Some(format::toggle_quote(text, range, sel))),
-            C::OrderedList => self.edit_blocks(true, |text, doc, range, _| {
-                Some(format::toggle_list(text, doc, range, format::ListKind::Ordered))
-            }),
-            C::BulletList => self.edit_blocks(true, |text, doc, range, _| {
-                Some(format::toggle_list(text, doc, range, format::ListKind::Bullet))
-            }),
-            C::TaskList => self.edit_blocks(true, |text, doc, range, _| {
-                Some(format::toggle_list(text, doc, range, format::ListKind::Task))
-            }),
+            C::OrderedList | C::BulletList | C::TaskList => {
+                let kind = match cmd {
+                    C::OrderedList => format::ListKind::Ordered,
+                    C::BulletList => format::ListKind::Bullet,
+                    _ => format::ListKind::Task,
+                };
+                self.edit_blocks(false, |text, doc, range, sel| Some(format::toggle_list(text, doc, range, sel, kind)))
+            }
             C::CodeBlock => self.insert_block("```\n", "\n```"),
             C::MathBlock => self.insert_block("$$\n", "\n$$"),
             C::HorizontalRule => self.insert_block("---", ""),

@@ -409,3 +409,14 @@ fn moving_an_item_in_the_source_mode() {
     assert_eq!(page_text(&app, id), "- b\n- a\n");
     assert_eq!(app.editors[&id].source.as_ref().map(|s| s.text()).as_deref(), Some("- b\n- a\n"));
 }
+
+#[test]
+fn list_menu_converts_nested_items_without_losing_their_children() {
+    let (mut app, _f, _, _) = app_with_page("- a\n  - b\n    - c\n- d\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "b");
+    command(&mut app, id, EditorCommand::OrderedList);
+    assert_eq!(page_text(&app, id), "- a\n  1. b\n     - c\n- d\n");
+    command(&mut app, id, EditorCommand::Undo);
+    assert_eq!(page_text(&app, id), "- a\n  - b\n    - c\n- d\n");
+}
