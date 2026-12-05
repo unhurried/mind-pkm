@@ -145,6 +145,8 @@ pub struct Editor {
     right_pressed_at: Point,
     /// Where the page's right-click menu is open.
     context_menu: Option<Point>,
+    /// Whether the open page menu was requested inside a whole-block selection.
+    context_menu_blocks: bool,
     /// Whether the image files the page shows exist, as looked up since the
     /// window last got the focus (`is_image_file`).
     image_files: RefCell<HashMap<PathBuf, bool>>,
@@ -246,6 +248,7 @@ impl Editor {
             pointer_at: Point::ORIGIN,
             right_pressed_at: Point::ORIGIN,
             context_menu: None,
+            context_menu_blocks: false,
             image_files: RefCell::default(),
             data_images: RefCell::default(),
             counted: RefCell::default(),

@@ -74,7 +74,18 @@ impl Editor {
 
     /// The page's right-click menu at `at` in the window.
     pub(super) fn context_menu_view(&self, at: Point, p: Palette) -> Element<'_, EditorMsg> {
-        let entries = ui::context_entries(MENUS, PAGE_MENU);
+        let entries = if self.context_menu_blocks {
+            MENUS
+                .iter()
+                .find(|(label, _)| *label == "Paragraph")
+                .unwrap()
+                .1
+                .iter()
+                .map(|&(label, shortcut, command)| Some((label, shortcut, command)))
+                .collect()
+        } else {
+            ui::context_entries(MENUS, PAGE_MENU)
+        };
         ui::context_menu(
             &entries,
             at,
