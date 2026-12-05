@@ -344,14 +344,15 @@ pub fn toggle_list(text: &str, doc: &Document, range: Range<usize>, sel: Sel, ki
     // belonging to each changed item. A marker's width is the content column
     // for its descendants, independent of the task checkbox.
     let has_list = blocks.iter().any(|b| matches!(b.kind, BlockKind::ListItem(_)));
-    if !has_list && !blocks[0].outer.is_empty() && blocks.iter().all(|b| b.outer == blocks[0].outer) {
-        if let Some(edited) =
+    if !has_list
+        && !blocks[0].outer.is_empty()
+        && blocks.iter().all(|b| b.outer == blocks[0].outer)
+        && let Some(edited) =
             super::edit::nested_blocks(text, doc, range.clone(), sel, |inner, parsed, selected, cursor| {
                 Some(toggle_list(inner, parsed, selected, cursor, kind))
             })
-        {
-            return edited;
-        }
+    {
+        return edited;
     }
     let flat_toggle = has_list
         && blocks.iter().all(|b| match &b.kind {
