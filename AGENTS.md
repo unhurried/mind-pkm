@@ -11,6 +11,10 @@ Use the same format for PR titles. When squash-merging, check that the final com
 
 The Release workflow publishes automatically after a push to `main` when the commits since the last release include a breaking change (major), `feat` (minor), or `fix` (patch). The highest applicable bump wins. The workflow updates `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` in a release commit. Change these versions manually only when explicitly requested.
 
+## Application verification
+
+When verifying application behavior or confirming a fix, use the shared desktop to run and interact with the actual application, and check the relevant behavior and visible result. Use a disposable document when appropriate. Run automated tests as well when relevant. If the shared desktop is unavailable, report what prevented the check and what was verified instead.
+
 ## Completing tasks with file changes
 
 - Run the relevant checks and review the diff. Commit only the changes for the current task.
