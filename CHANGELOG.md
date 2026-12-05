@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.35.0](https://github.com/unhurried/mind-pkm/compare/v0.34.4...v0.35.0) (2026-12-05)
+
+### Features
+
+* feat(editor): add todo list menu command ([2411462](https://github.com/unhurried/mind-pkm/commit/2411462))
+
 ## [0.34.4](https://github.com/unhurried/mind-pkm/compare/v0.34.3...v0.34.4) (2026-12-04)
 
 ### Bug Fixes
