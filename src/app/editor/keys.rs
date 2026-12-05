@@ -11,6 +11,7 @@ pub enum EditorCommand {
     // File
     Open,
     Save,
+    OpenAssetsDirectory,
     ExportHtml,
     ExportPdf,
     Close,
@@ -91,6 +92,7 @@ pub const MENUS: &[Menu<EditorCommand>] = &[
         &[
             ("Open...", "Ctrl+Shift+O", C::Open),
             ("Save", "Ctrl+S", C::Save),
+            ("Open Assets Directory", "", C::OpenAssetsDirectory),
             ("Export HTML...", "", C::ExportHtml),
             ("Export PDF...", "", C::ExportPdf),
             ("Close", "Ctrl+W", C::Close),

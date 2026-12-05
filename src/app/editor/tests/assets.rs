@@ -106,6 +106,20 @@ fn a_page_without_an_assets_folder() {
 }
 
 #[test]
+fn file_menu_opens_the_current_pages_assets_directory() {
+    let (mut app, f, id) = app_with_assets("x\n", &[]);
+    let msg = EditorMsg::Command(EditorCommand::OpenAssetsDirectory);
+    assert_eq!(effects_of(&mut app, id, msg.clone()), vec![Effect::OpenExternalPath(f.doc_dir.join("Plan.assets"))]);
+    std::fs::remove_dir(f.doc_dir.join("Plan.assets")).unwrap();
+    assert!(effects_of(&mut app, id, msg).is_empty());
+    assert_eq!(
+        app.editors[&id].dialogs.front(),
+        Some(&EditorDialog::Message("page assets directory is missing.".into()))
+    );
+    assert!(!f.doc_dir.join("Plan.assets").exists());
+}
+
+#[test]
 fn the_assets_pane_reads_the_folder_again() {
     let (mut app, f, id) = app_with_assets("x\n", &["a.png"]);
     assert!(!pane(&app, id).reading());

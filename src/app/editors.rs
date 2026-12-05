@@ -49,6 +49,10 @@ impl App {
                 }
                 Task::none()
             }
+            Effect::OpenExternalPath(path) => {
+                let opened = open_with_default(&path).map(|()| Task::none());
+                self.report_in_editor(id, opened)
+            }
             Effect::Close => self.close_editor(id),
             Effect::SetPrefs(prefs) => {
                 self.set_editor_prefs(prefs);

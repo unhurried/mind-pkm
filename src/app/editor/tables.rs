@@ -119,6 +119,7 @@ impl Editor {
             // These work in a table as everywhere else.
             C::Open
             | C::Save
+            | C::OpenAssetsDirectory
             | C::ExportHtml
             | C::ExportPdf
             | C::Close

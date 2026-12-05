@@ -31,6 +31,15 @@ impl Editor {
         match cmd {
             C::Open => self.ask_file_to_open(),
             C::Save => self.save(),
+            C::OpenAssetsDirectory => {
+                let dir = self.assets_dir();
+                if dir.is_dir() {
+                    effects.push(Effect::OpenExternalPath(dir));
+                } else {
+                    self.dialogs.push_back(EditorDialog::Message("page assets directory is missing.".into()));
+                }
+                Task::none()
+            }
             C::ExportHtml => self.ask_export_file(false),
             C::ExportPdf => {
                 if export::find_browser().is_none() {

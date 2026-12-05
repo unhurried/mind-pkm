@@ -174,6 +174,8 @@ pub enum Effect {
     OpenInEditor(PathBuf),
     /// Open a file, directory or URL with its default application.
     OpenExternal(String),
+    /// Open a filesystem path with its default application.
+    OpenExternalPath(PathBuf),
     Close,
     SetPrefs(EditorPrefs),
     /// Put text (and its HTML) on the clipboard.

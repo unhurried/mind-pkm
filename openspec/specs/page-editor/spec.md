@@ -51,6 +51,9 @@ When a file cannot be opened from an editor window - chosen with File → Open..
 - **WHEN** `[see](Gone.md)` is Ctrl+clicked and `Gone.md` does not exist
 - **THEN** the editor window holding the link shows an error naming `Gone.md`
 
+### Requirement: Opening the assets directory
+The File menu SHALL offer Open Assets Directory immediately after Save. It SHALL open the current page's existing assets directory in the system file manager, or show an error if the directory is missing or cannot be opened.
+
 ### Requirement: Saving pages
 The editor SHALL write a page only when it is saved - by Ctrl+S, by Save in a question about unsaved changes, or before a PKM command that touches it (see PKM commands on open pages) - never on its own. It SHALL write the page as UTF-8 with a byte-order mark, keeping the file's line endings (CRLF when the file used CRLF), so that only the text the user changed differs in the saved file.
 
