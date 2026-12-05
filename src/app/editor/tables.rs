@@ -147,6 +147,7 @@ impl Editor {
             | C::Quote
             | C::OrderedList
             | C::BulletList
+            | C::TaskList
             | C::HorizontalRule
             | C::MoveItemUp
             | C::MoveItemDown

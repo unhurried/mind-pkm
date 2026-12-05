@@ -195,6 +195,19 @@ fn paragraph_shortcuts() {
 }
 
 #[test]
+fn todo_list_menu_command() {
+    let (mut app, _f, _, _) = app_with_page("one\n\ntwo\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "one");
+    editor(&mut app, id, EditorMsg::Bind(Bind::ShiftDown));
+    editor(&mut app, id, EditorMsg::Bind(Bind::ShiftDown));
+    editor(&mut app, id, EditorMsg::Command(EditorCommand::TaskList));
+    assert_eq!(page_text(&app, id), "- [ ] one\n- [ ] two\n");
+    editor(&mut app, id, EditorMsg::Command(EditorCommand::Undo));
+    assert_eq!(page_text(&app, id), "one\n\ntwo\n");
+}
+
+#[test]
 fn format_shortcuts_and_clearing() {
     let (mut app, _f, _, _) = app_with_page("a word here\n");
     let id = open_with_f1(&mut app);

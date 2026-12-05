@@ -317,22 +317,37 @@ pub fn toggle_quote(text: &str, range: Range<usize>, sel: Sel) -> Edited {
     Edited { text: t, sel: Sel { anchor: shift(sel.anchor), head: shift(sel.head) }, pending: None }
 }
 
-/// Makes the blocks within `range` items of an ordered (or bullet) list, or
-/// paragraphs when they all already are items of that kind of list.
-pub fn toggle_list(text: &str, doc: &Document, range: Range<usize>, ordered: bool) -> Edited {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    Ordered,
+    Bullet,
+    Task,
+}
+
+/// Makes the blocks within `range` items of the requested list, or paragraphs
+/// when they all already are items of that kind of list.
+pub fn toggle_list(text: &str, doc: &Document, range: Range<usize>, kind: ListKind) -> Edited {
     let blocks: Vec<&super::parse::Block> = doc
         .blocks
         .iter()
         .filter(|b| b.range.end >= range.start && b.range.start <= range.end.max(range.start))
         .collect();
     if blocks.is_empty() {
-        let marker = if ordered { "1. " } else { "- " };
+        let marker = match kind {
+            ListKind::Ordered => "1. ",
+            ListKind::Bullet => "- ",
+            ListKind::Task => "- [ ] ",
+        };
         let t = splice(text, range.start..range.start, marker);
         return Edited { text: t, sel: Sel::caret(range.start + marker.len()), pending: None };
     }
     let span = blocks[0].range.start..blocks[blocks.len() - 1].range.end;
     let is_kind = |b: &&super::parse::Block| match &b.kind {
-        BlockKind::ListItem(i) => i.number.is_some() == ordered,
+        BlockKind::ListItem(i) => match kind {
+            ListKind::Ordered => i.number.is_some() && i.task.is_none(),
+            ListKind::Bullet => i.number.is_none() && i.task.is_none(),
+            ListKind::Task => i.task.is_some(),
+        },
         _ => false,
     };
     let all = blocks.iter().all(is_kind);
@@ -349,8 +364,15 @@ pub fn toggle_list(text: &str, doc: &Document, range: Range<usize>, ordered: boo
         if all {
             parts.push(lines.join("\n"));
         } else {
-            let marker = if ordered { format!("{}. ", i + 1) } else { "- ".to_string() };
-            let indent = " ".repeat(marker.len());
+            let marker = match kind {
+                ListKind::Ordered => format!("{}. ", i + 1),
+                ListKind::Bullet => "- ".to_string(),
+                ListKind::Task => match &b.kind {
+                    BlockKind::ListItem(item) if item.task == Some(true) => "- [x] ".to_string(),
+                    _ => "- [ ] ".to_string(),
+                },
+            };
+            let indent = " ".repeat(if kind == ListKind::Task { 2 } else { marker.len() });
             parts.push(format!("{marker}{}", lines.join(&format!("\n{indent}"))));
         }
     }
@@ -740,14 +762,27 @@ mod tests {
     fn lists() {
         let text = "one\n\ntwo\nmore";
         let doc = Document::parse(text);
-        let e = toggle_list(text, &doc, 0..text.len(), false);
+        let e = toggle_list(text, &doc, 0..text.len(), ListKind::Bullet);
         assert_eq!(e.text, "- one\n- two\n  more");
         let doc = Document::parse(&e.text);
-        let e2 = toggle_list(&e.text, &doc, 0..e.text.len(), true);
+        let e2 = toggle_list(&e.text, &doc, 0..e.text.len(), ListKind::Ordered);
         assert_eq!(e2.text, "1. one\n2. two\n   more");
         let doc = Document::parse(&e2.text);
-        let e3 = toggle_list(&e2.text, &doc, 0..e2.text.len(), true);
+        let e3 = toggle_list(&e2.text, &doc, 0..e2.text.len(), ListKind::Ordered);
         assert_eq!(e3.text, "one\n\ntwo\nmore");
+    }
+
+    #[test]
+    fn task_lists_toggle_and_convert() {
+        let convert = |text: &str, kind| {
+            let doc = Document::parse(text);
+            toggle_list(text, &doc, 0..text.len(), kind).text
+        };
+        assert_eq!(convert("one\n\ntwo\nmore", ListKind::Task), "- [ ] one\n- [ ] two\n  more");
+        assert_eq!(convert("- [x] one\n- [ ] two", ListKind::Task), "one\n\ntwo");
+        assert_eq!(convert("- one\n- [x] two", ListKind::Task), "- [ ] one\n- [x] two");
+        assert_eq!(convert("- [x] one", ListKind::Bullet), "- one");
+        assert_eq!(convert("1. one", ListKind::Task), "- [ ] one");
     }
 
     #[test]
