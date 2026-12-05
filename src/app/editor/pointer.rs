@@ -76,6 +76,17 @@ impl Editor {
         self.select_all_again = false;
         let blocks = self.page.selected_blocks().map(|(a, b)| a.min(b)..=a.max(b));
         let in_blocks = |block: usize| blocks.as_ref().is_some_and(|r| r.contains(&block));
+        let in_block_selection = self.source.is_none()
+            && match target {
+                RightClick::Text => self.pointer.as_ref().is_some_and(|(info, _)| in_blocks(info.block)),
+                RightClick::Block(block) | RightClick::TableCell(block, _, _) => in_blocks(block),
+                RightClick::At(at) => blocks.as_ref().is_some_and(|range| {
+                    let first = &self.page.doc().blocks[*range.start()];
+                    let last = &self.page.doc().blocks[*range.end()];
+                    first.range.start <= at && at <= last.range.end
+                }),
+                _ => false,
+            };
         let sel = self.page.sel();
         let inside = |at: usize| !sel.is_empty() && sel.range().start <= at && at <= sel.range().end;
         let place = |editor: &mut Editor, at: Option<usize>| {
@@ -95,9 +106,15 @@ impl Editor {
                     place(self, self.block_press_offset(block));
                 }
             }
-            RightClick::At(at) => place(self, Some(at)),
+            RightClick::At(at) => {
+                if !in_block_selection {
+                    place(self, Some(at));
+                }
+            }
             RightClick::TableCell(block, r, c) => {
-                let _ = self.table_cell_pressed(block, (r, c));
+                if !in_block_selection {
+                    let _ = self.table_cell_pressed(block, (r, c));
+                }
             }
             RightClick::Live(at) => self.page.live_right_click(at),
             RightClick::Editor(p) => match &mut self.source {
@@ -124,6 +141,7 @@ impl Editor {
             self.table_ui.menu = Some(at);
         } else {
             self.context_menu = Some(at);
+            self.context_menu_blocks = in_block_selection;
         }
         self.focus()
     }

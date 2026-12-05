@@ -86,13 +86,43 @@ fn a_right_click_on_selected_blocks_keeps_them() {
     app.editors.get_mut(&id).unwrap().page.select_blocks(0, 1);
     right_click(&mut app, id, RightClick::Block(1));
     assert_eq!(app.editors[&id].page.selected_blocks(), Some((0, 1)));
+    assert!(app.editors[&id].context_menu_blocks);
     editor(&mut app, id, EditorMsg::Command(EditorCommand::Copy));
     assert_eq!(clipboard(&app).text.as_deref(), Some("one\n\ntwo"));
     // A block outside them: the cursor goes into it.
     app.editors.get_mut(&id).unwrap().page.select_blocks(0, 1);
     right_click(&mut app, id, RightClick::Block(2));
     assert_eq!(app.editors[&id].page.selected_blocks(), None);
+    assert!(!app.editors[&id].context_menu_blocks);
     assert_eq!(sel(&app, id), Sel::caret(page_text(&app, id).find("three").unwrap()));
+}
+
+#[test]
+fn right_click_on_selected_text_and_gap_opens_the_paragraph_menu() {
+    let (mut app, _f, _, _) = app_with_page("one\n\ntwo\n\nthree\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "one");
+    app.editors.get_mut(&id).unwrap().page.select_blocks(1, 0);
+    over_text(&mut app, id, 1, "two", 5..8);
+    right_click(&mut app, id, RightClick::Text);
+    assert!(app.editors[&id].context_menu_blocks);
+    assert_eq!(app.editors[&id].page.selected_blocks(), Some((1, 0)));
+    right_click(&mut app, id, RightClick::At(4));
+    assert!(app.editors[&id].context_menu_blocks);
+    assert_eq!(app.editors[&id].page.selected_blocks(), Some((1, 0)));
+    editor(&mut app, id, EditorMsg::Command(EditorCommand::BulletList));
+    assert!(page_text(&app, id).contains("- one\n- two"));
+}
+
+#[test]
+fn right_click_on_a_selected_table_preserves_the_block_selection() {
+    let (mut app, _f, _, _) = app_with_page("Intro\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n");
+    let id = open_with_f1(&mut app);
+    app.editors.get_mut(&id).unwrap().page.select_blocks(0, 1);
+    right_click(&mut app, id, RightClick::TableCell(1, 1, 1));
+    assert_eq!(app.editors[&id].page.selected_blocks(), Some((0, 1)));
+    assert!(app.editors[&id].context_menu_blocks);
+    assert_eq!(app.editors[&id].table_ui.menu, None);
 }
 
 #[test]

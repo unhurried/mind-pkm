@@ -785,7 +785,11 @@ An editor window SHALL have a menu bar with File, Edit, Paragraph, Format, Table
 - **THEN** Bold is listed with Ctrl+B
 
 ### Requirement: Page context menu
-Right-clicking the page SHALL open a menu (see application-shell, Context menus) offering Cut, Copy, Copy as Markdown, Paste, Paste as Plain Text, Select All, Bold, Italic, Underline, Code, Strikethrough, Link and Clear Formatting, in rendered blocks, in the active block and in source mode alike. A right-click inside the selection SHALL keep it; a right-click anywhere else on the page SHALL first put the cursor where a click there would, without starting to select.
+Right-clicking the page SHALL open a menu (see application-shell, Context menus) offering Cut, Copy, Copy as Markdown, Paste, Paste as Plain Text, Select All, Bold, Italic, Underline, Code, Strikethrough, Link and Clear Formatting, in rendered blocks, in the active block and in source mode alike. Right-clicking inside a whole-block selection SHALL instead show the commands of the Paragraph menu. A right-click inside the selection SHALL keep it; a right-click anywhere else on the page SHALL first put the cursor where a click there would, without starting to select.
+
+#### Scenario: Right-click selected blocks
+- **WHEN** multiple blocks are selected and the highlighted selection is right-clicked
+- **THEN** the selection remains and the Paragraph menu commands are shown
 
 #### Scenario: Formatting the selection
 - **WHEN** `world` is selected in the paragraph `hello world`, the selection is right-clicked and Bold is chosen
