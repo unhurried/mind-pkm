@@ -276,7 +276,9 @@ openspec validate --all --strict      # also run by CI
 
 The `Build` workflow checks non-draft pull requests on Windows. It validates OpenSpec, formatting, Clippy, and tests; it does not build or sign a release executable. A newer update cancels the previous run for the same pull request.
 
-The `Release` workflow checks each push to `main` and queues runs instead of replacing pending runs. If the `v<version>` tag from `Cargo.toml` has no complete published release, it builds and signs the Windows executable, then creates or completes the release with `mind-pkm.exe` and `codesign.cer`. A complete release is left untouched. Bump `version` in `Cargo.toml` and `Cargo.lock` (e.g. with `cargo check`) to release a new version. Runs wait in queue order, which is not guaranteed to be push order; the queue holds up to 100 pending runs. A failed run does not stop later runs.
+The [Release workflow](.github/workflows/release.yml) checks each push to `main`. It reads Conventional Commits since the last release and applies the highest version increment. A breaking change raises the major version, `feat` the minor version, and `fix` the patch version. When a release is due, the workflow updates `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` in a release commit, builds and signs the Windows executable, and publishes `mind-pkm.exe` and `codesign.cer` under the new `v<version>` tag. Other commits pass through the checks without triggering a version increment on their own.
+
+Release runs are queued, with up to 100 pending runs. Queue order can differ from push order. A failed run does not stop later runs.
 
 To recover a failed or canceled release, run the `Release` workflow manually from `main`, providing the full SHA of the original commit on `main`. It reruns the checks and only modifies an incomplete release if its tag points to that commit. Existing assets are never overwritten; a conflicting tag causes a failure. A manually recovered release is not marked as the latest release. If a release is already published but missing an asset, the missing asset is added without replacing the existing ones.
 

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Follow [AGENTS.md](AGENTS.md) for commit and release rules, verification on the shared desktop, and task completion.
 
 ## Overview
 
@@ -9,16 +9,16 @@ Mind PKM (formerly Freeplane PKM): a standalone Windows application (Rust + iced
 ## Commands
 
 ```bash
-cargo test                                 # all tests
+cargo test --locked                        # all tests
 cargo test search::                        # one module
-cargo clippy --all-targets -- -D warnings  # CI fails on any warning
+cargo clippy --all-targets --locked -- -D warnings  # CI fails on any warning
 cargo fmt --check
 cargo build --release                      # target/release/mind-pkm(.exe)
 cargo build --release --target x86_64-pc-windows-gnu   # Windows exe from Linux (needs mingw-w64)
 cargo test --release --lib --config 'profile.release.package.iced_core.debug-assertions=true' perf -- --ignored --nocapture --test-threads=1   # the benchmark (app/perf.rs)
 ```
 
-The first build downloads the IPADIC dictionary (lindera's `embed-ipadic`; embedded in the binary) into `.cache/lindera/` (`.cargo/config.toml`), which every profile, target and toolchain shares and `cargo clean` keeps. A push to `main` releases the `Cargo.toml` version as tag `v<version>` unless that tag exists (`.github/workflows/build.yml`, Windows runner) - bump the version to release.
+The first build downloads the IPADIC dictionary (lindera's `embed-ipadic`; embedded in the binary) into `.cache/lindera/` (`.cargo/config.toml`), which every profile, target and toolchain shares and `cargo clean` keeps. See [Release via GitHub Actions](README.md#release-via-github-actions) for automatic versioning and recovery.
 
 The Rust toolchain is pinned in `rust-toolchain.toml` (CI reads it too); bump it on purpose, fixing new lints in the same change. In Claude Code cloud sessions `.claude/hooks/session-start.sh` installs that toolchain (rustup), Node.js and the OpenSpec CLI via [mise](https://mise.jdx.dev) (`mise.toml` pins the versions; CI uses the same file), Xvfb, xdotool and ImageMagick, and prebuilds the tests. It shares Rust/dependency preparation with the Codex adapter through `tools/cloud/common.sh` (see `tools/cloud/README.md`). `mise install` also installs the toolchain from `rust-toolchain.toml` (`idiomatic_version_file_enable_tools` in `mise.toml`), which is how the [devcontainer-claude-code](https://github.com/unhurried/devcontainer-claude-code) dev container gets it (README, Dev Container); the hook and CI install only Node.js and the OpenSpec CLI through mise.
 
@@ -63,8 +63,8 @@ The behavior contract lives in `openspec/specs/<capability>/spec.md` (OpenSpec, 
 
 - A change of behavior starts as an OpenSpec change (`/opsx:propose`, or `openspec/changes/<name>/` with proposal, delta specs, design, tasks), is implemented with `/opsx:apply`, and is merged into the specs with `/opsx:archive`. Pure refactors and tooling changes need no spec change.
 - Keep the specs about observable behavior - no module or function names.
-- `openspec validate --specs --strict` must pass (CI runs it). The CLI is installed by `mise install` (`mise.toml`).
+- Install the CLI with `mise install` (`mise.toml`). Follow the [shared completion rules](AGENTS.md#completing-tasks-with-file-changes) when syncing and archiving a change.
 
 ## Definition of done
 
-`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `openspec validate --all --strict` pass, and `openspec/specs/` describes the new behavior. For UI changes, run the app (it works under Xvfb on Linux; `xdotool` can drive it) and look at it.
+Run the [shared verification checks](AGENTS.md#verification) and confirm that `openspec/specs/` describes the implemented behavior.
