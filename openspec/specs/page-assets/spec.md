@@ -56,6 +56,8 @@ The pane SHALL read the folder again when it is shown, when its window is activa
 ### Requirement: Opening assets
 Double-clicking a file in the pane SHALL open it: a `.md` file in the editor, any other file with its default application. Double-clicking a folder SHALL expand or collapse it. A single click SHALL highlight the item.
 
+The pane header SHALL have an icon button beside Refresh to open the current page's assets directory in the system file manager, using the same behavior as File → Open Assets Directory. The button SHALL have a tooltip identifying its action.
+
 #### Scenario: Opening a PDF
 - **WHEN** `report.pdf` is double-clicked in the pane
 - **THEN** it opens with the default application for PDF files

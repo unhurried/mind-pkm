@@ -12,7 +12,9 @@ use crate::markdown::images;
 use crate::paths;
 use crate::pkm::assets::{self, Entry};
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, column, container, mouse_area, pin, row, scrollable, space, stack, text};
+use iced::widget::{
+    Column, button, column, container, mouse_area, pin, row, scrollable, space, stack, svg, text, tooltip,
+};
 use iced::{Alignment, Background, Element, Fill, Point, Task, Theme, border};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -411,8 +413,27 @@ impl Editor {
 
     pub(super) fn assets_view<'a>(&'a self, pane: &'a AssetsPane, p: Palette) -> Element<'a, EditorMsg> {
         let assets = |m: AssetsMsg| EditorMsg::Assets(m);
+        // A folder with an outward arrow, drawn independently of installed fonts.
+        const OPEN_FOLDER_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="black" d="M3 4h7l2 2h5v2h-6l-2-2H5v12h14v-6h2v8H3zm12 0h6v6h-2V7.41l-5.29 5.3-1.42-1.42L17.59 6H15z"/></svg>"#;
+        let open_icon = svg(svg::Handle::from_memory(OPEN_FOLDER_ICON))
+            .width(15)
+            .height(15)
+            .style(move |_, _| svg::Style { color: Some(p.text) });
+        let open = button(open_icon)
+            .padding([2, 6])
+            .style(move |_: &Theme, status| button::Style {
+                background: matches!(status, button::Status::Hovered).then_some(Background::Color(p.hover)),
+                text_color: p.text,
+                ..Default::default()
+            })
+            .on_press(EditorMsg::Command(super::keys::EditorCommand::OpenAssetsDirectory));
         let header = row![
             text("Assets").size(12).color(p.muted).width(Fill),
+            tooltip(
+                open,
+                container(text("Open Assets Directory").size(12)).padding([2, 6]).style(container::bordered_box),
+                tooltip::Position::Bottom,
+            ),
             button(text("⟳").size(13).color(p.text))
                 .padding([0, 6])
                 .style(move |_: &Theme, status| button::Style {
