@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.36.0](https://github.com/unhurried/mind-pkm/compare/v0.35.1...v0.36.0) (2026-12-05)
+
+### Features
+
+* feat(editor): add open assets folder button ([8acf2ac](https://github.com/unhurried/mind-pkm/commit/8acf2ac))
+* feat(editor): open page assets directory ([3e03165](https://github.com/unhurried/mind-pkm/commit/3e03165))
+* feat(map): open page assets directory ([0de9765](https://github.com/unhurried/mind-pkm/commit/0de9765))
+
+### Bug Fixes
+
+* fix(editor): undo asset renames and navigate replace fields ([437c992](https://github.com/unhurried/mind-pkm/commit/437c992))
+
 ## [0.35.1](https://github.com/unhurried/mind-pkm/compare/v0.35.0...v0.35.1) (2026-12-05)
 
 ### Bug Fixes
