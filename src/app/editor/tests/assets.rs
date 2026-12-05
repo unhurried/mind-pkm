@@ -185,11 +185,25 @@ fn renaming_an_asset_rewrites_the_page_links() {
     // A folder, with the links into it.
     rename_asset(&mut app, id, &asset(&f, "raw"), "source");
     assert_eq!(page_text(&app, id), "![](Plan.assets/route.png)\n\n[raw](./Plan.assets/source/a%20b.txt)\n");
-    // Undo takes back the page's text, one rename at a time.
+    // Undo takes back both names, one rename at a time.
     press(&mut app, id, "z", Modifiers::CTRL);
+    assert!(asset(&f, "raw/a b.txt").is_file() && !asset(&f, "source").exists());
     assert_eq!(page_text(&app, id), "![](Plan.assets/route.png)\n\n[raw](./Plan.assets/raw/a%20b.txt)\n");
     press(&mut app, id, "z", Modifiers::CTRL);
+    assert!(asset(&f, "map.png").is_file() && !asset(&f, "route.png").exists());
     assert_eq!(page_text(&app, id), text);
+    assert!(!app.editors[&id].page.is_dirty());
+    press(&mut app, id, "y", Modifiers::CTRL);
+    assert!(asset(&f, "route.png").is_file() && !asset(&f, "map.png").exists());
+    assert_eq!(page_text(&app, id), "![](Plan.assets/route.png)\n\n[raw](./Plan.assets/raw/a%20b.txt)\n");
+    press(&mut app, id, "y", Modifiers::CTRL);
+    assert!(asset(&f, "source/a b.txt").is_file() && !asset(&f, "raw").exists());
+    assert_eq!(page_text(&app, id), "![](Plan.assets/route.png)\n\n[raw](./Plan.assets/source/a%20b.txt)\n");
+    // Finish the read started before the undo and redo, then the fresh read.
+    finish_read(&mut app, id);
+    assert!(pane(&app, id).reading());
+    finish_read(&mut app, id);
+    assert_eq!(pane(&app, id).shown().unwrap(), vec!["▸ source", "b.png", "route.png"]);
     // A taken name.
     rename_asset(&mut app, id, &asset(&f, "route.png"), "b.png");
     assert_eq!(app.editors[&id].dialogs.front(), Some(&EditorDialog::Message("b.png already exists.".into())));
@@ -201,6 +215,48 @@ fn renaming_an_asset_rewrites_the_page_links() {
     editor(&mut app, id, EditorMsg::Dialog(DialogAnswer::Cancel));
     rename_asset(&mut app, id, &asset(&f, "route.png"), "route.png");
     assert!(app.editors[&id].dialogs.is_empty() && asset(&f, "route.png").is_file());
+}
+
+#[test]
+fn occupied_asset_names_leave_undo_and_redo_available_to_retry() {
+    let text = "![](Plan.assets/map.png)\n";
+    let renamed = "![](Plan.assets/route.png)\n";
+    let (mut app, f, id) = app_with_assets(text, &["map.png"]);
+    let old = asset(&f, "map.png");
+    let new = asset(&f, "route.png");
+    rename_asset(&mut app, id, &old, "route.png");
+    for (key, from, to, before, after) in [("z", &new, &old, renamed, text), ("y", &old, &new, text, renamed)] {
+        std::fs::write(to, "occupied").unwrap();
+        press(&mut app, id, key, Modifiers::CTRL);
+        assert!(matches!(
+            app.editors[&id].dialogs.front(),
+            Some(EditorDialog::Message(error)) if error.contains("already exists")
+        ));
+        assert_eq!(page_text(&app, id), before);
+        assert_eq!(std::fs::read_to_string(from).unwrap(), "x");
+        assert_eq!(std::fs::read_to_string(to).unwrap(), "occupied");
+        editor(&mut app, id, EditorMsg::Dialog(DialogAnswer::Ok));
+        std::fs::remove_file(to).unwrap();
+        press(&mut app, id, key, Modifiers::CTRL);
+        assert_eq!(page_text(&app, id), after);
+        assert_eq!(std::fs::read_to_string(to).unwrap(), "x");
+        assert!(!from.exists());
+    }
+}
+
+#[test]
+fn unlinked_asset_renames_are_undoable_with_the_pane_hidden() {
+    let (mut app, f, id) = app_with_assets("unrelated text\n", &["notes.txt"]);
+    let old = asset(&f, "notes.txt");
+    let new = asset(&f, "renamed.txt");
+    rename_asset(&mut app, id, &old, "renamed.txt");
+    press(&mut app, id, "d", Modifiers::CTRL);
+    assert!(app.editors[&id].assets.is_none());
+    press(&mut app, id, "z", Modifiers::CTRL);
+    assert!(old.is_file() && !new.exists());
+    press(&mut app, id, "y", Modifiers::CTRL);
+    assert!(new.is_file() && !old.exists());
+    assert!(!app.editors[&id].page.is_dirty());
 }
 
 #[test]

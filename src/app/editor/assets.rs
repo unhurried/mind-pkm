@@ -8,6 +8,7 @@
 use super::view::{HitInfo, Palette, caret_in, hit_test, piece_key};
 use super::{Editor, EditorDialog, EditorMsg, EditorPrefs, Effect};
 use crate::markdown::edit::{self, Sel};
+use crate::markdown::history::AssetRename;
 use crate::markdown::images;
 use crate::paths;
 use crate::pkm::assets::{self, Entry};
@@ -215,8 +216,8 @@ impl Editor {
         match msg {
             AssetsMsg::Read(read, tree) => {
                 pane.reading = false;
-                // A read of the folder the file had before it moved: read again.
-                if paths::same_file(&read, &dir) {
+                // A newer refresh or move needs a fresh read.
+                if !pane.stale && paths::same_file(&read, &dir) {
                     let folders: HashSet<String> = tree.iter().flatten().flat_map(folder_keys).collect();
                     pane.expanded.retain(|k| folders.contains(k));
                     pane.read = Some((read, tree));
@@ -305,21 +306,29 @@ impl Editor {
         }
     }
 
-    /// After the pane's item `old` was renamed to `new`: the page's links to
-    /// it point at the new name (one undoable change), the pane follows.
+    /// Records a rename together with the updated Markdown destinations.
     pub fn asset_renamed(&mut self, old: &Path, new: &Path) {
         let name = paths::file_name(new);
         self.leave_source_for_history();
         let (text, n) = images::rename_destinations(self.page.path(), self.page.text(), old, &name);
+        let depth = paths::normalize(&self.assets_dir()).components().count();
+        let relative = |path: &Path| paths::normalize(path).components().skip(depth).collect();
+        let rename = AssetRename { old: relative(old), new: relative(new) };
+        let head = self.page.sel().head.min(text.len());
+        self.page.record_asset_rename(rename, text, Sel::caret(head));
         if n > 0 {
-            let head = self.page.sel().head.min(text.len());
-            self.page.set_text(text, Sel::caret(head));
             self.page.deactivate();
             self.refresh_source();
             self.status.set(format!("renamed {name}, {n} link{} changed", if n == 1 { "" } else { "s" }));
         } else {
             self.status.set(format!("renamed {name}"));
         }
+        self.asset_moved(old, new);
+    }
+
+    /// Updates the pane and invalidates cached images after a successful move.
+    pub(super) fn asset_moved(&mut self, old: &Path, new: &Path) {
+        self.forget_image_files();
         if let Some(pane) = &mut self.assets {
             pane.moved(old, new);
             pane.stale = true;

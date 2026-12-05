@@ -49,19 +49,17 @@ impl Editor {
                 self.ask_export_file(true)
             }
             C::Close => self.close_requested(effects),
-            C::Undo => {
+            C::Undo | C::Redo => {
                 self.leave_source_for_history();
-                if self.page.undo() {
-                    self.refresh_source();
+                let back = cmd == C::Undo;
+                if let Some(rename) = self.page.next_asset_rename(back) {
+                    let dir = self.assets_dir();
+                    let (from, to) = if back { (&rename.new, &rename.old) } else { (&rename.old, &rename.new) };
+                    effects.push(Effect::MoveAssetInHistory { from: dir.join(from), to: dir.join(to), back });
+                    Task::none()
+                } else {
+                    self.restore_history(back)
                 }
-                self.focus()
-            }
-            C::Redo => {
-                self.leave_source_for_history();
-                if self.page.redo() {
-                    self.refresh_source();
-                }
-                self.focus()
             }
             C::SelectAll => self.select_all(),
             C::SelectWord => self.with_active(|p| {
@@ -197,6 +195,13 @@ impl Editor {
             | C::AlignRight
             | C::DeleteTable => Task::none(),
         }
+    }
+
+    pub(super) fn restore_history(&mut self, back: bool) -> Task<EditorMsg> {
+        if self.page.restore_history(back) {
+            self.refresh_source();
+        }
+        self.focus()
     }
 
     /// The file dialog of File → Open...: a Markdown file, from the page's folder on.

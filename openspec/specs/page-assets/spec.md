@@ -63,15 +63,21 @@ The pane header SHALL have an icon button beside Refresh to open the current pag
 - **THEN** it opens with the default application for PDF files
 
 ### Requirement: Renaming assets
-Right-clicking an item SHALL offer Rename, which asks for the new name with the current one filled in. The item SHALL be renamed in its folder, and every link and image in the open page whose destination is the item or inside it SHALL be rewritten to the new name as one undoable change, leaving the page unsaved. A destination SHALL keep how it is written (`./`, `%20` escapes). Links in other files SHALL be left as they are.
+Right-clicking an item SHALL offer Rename with its current name filled in. Rename SHALL change the name in the same folder and rewrite this page's links and images pointing to the item or its descendants, preserving `./` and `%20`. The name and link changes SHALL undo and redo together. Text changes SHALL follow normal save behavior. If undo or redo fails, the editor SHALL report the error and keep the page and history entry intact. Links in other files SHALL be left as they are.
 
 #### Scenario: Renaming a linked image
 - **WHEN** `Trip.md` holds `![](Trip.assets/map.png)` and `map.png` is renamed to `route.png` in the pane
-- **THEN** the file is `Trip.assets/route.png`, the page holds `![](Trip.assets/route.png)` with unsaved changes, and Undo brings back `map.png` in the page's text
+- **THEN** the file is `Trip.assets/route.png` and the page holds `![](Trip.assets/route.png)` with unsaved changes
+- **AND** Undo restores the file and the image destination to `map.png`, and Redo changes both back to `route.png`
 
 #### Scenario: Renaming a folder
 - **WHEN** `Trip.md` holds `[raw](./Trip.assets/raw/a%20b.txt)` and the folder `raw` is renamed to `source`
 - **THEN** the page holds `[raw](./Trip.assets/source/a%20b.txt)`
+- **AND** Undo restores the folder and the link destination to `raw`
+
+#### Scenario: Name taken when undoing
+- **WHEN** Undo would rename `route.png` to `map.png` and another file has been placed at `map.png`
+- **THEN** both files stay in place, the page still links to `route.png`, and the user can retry Undo after resolving the conflict
 
 ### Requirement: Names rejected when renaming
 An empty name or the unchanged name SHALL rename nothing. A name containing `\ / : * ? " < > |` or ending with a dot or a space SHALL be rejected with `invalid name: <name>`, a name already taken in the folder with `<name> already exists.`, and a failed rename SHALL be reported with its reason; the file and the page SHALL stay as they were.

@@ -1133,6 +1133,39 @@ impl Bench {
 }
 
 #[test]
+fn tab_moves_between_find_and_replace_without_editing_the_page() {
+    let source = "- one\n- two\n";
+    let mut b = Bench::with_page(1, source);
+    let editor = b.editor;
+    b.app.editors.get_mut(&editor).unwrap().page.select_blocks(1, 1);
+
+    let key = |b: &mut Bench, key, mods| {
+        let task = b.editor_update(Message::Window(editor, WindowEvent::Key(key_event(key, mods))));
+        b.run_editor_tasks([task]);
+    };
+    key(&mut b, Key::Character("h".into()), Modifiers::CTRL);
+    let typed = |c: &str| Event::Keyboard(typing_event(Key::Character(c.into()), Modifiers::empty(), c));
+    let tab = |mods| Event::Keyboard(key_event(Key::Named(Named::Tab), mods));
+    // The window delivers all these keys before the app handles any messages.
+    let events = [typed("a"), tab(Modifiers::empty()), typed("b"), tab(Modifiers::SHIFT), typed("c")];
+    for msg in b.batch(editor, &events, Point::ORIGIN) {
+        let task = b.editor_update(msg);
+        b.run_editor_tasks([task]);
+    }
+
+    let state = &b.app.editors[&editor];
+    let find = state.find.as_ref().unwrap();
+    assert_eq!((&find.query[..], &find.replacement[..]), ("ac", "b"));
+    assert_eq!(state.page.text(), source);
+    assert_eq!(state.page.selected_blocks(), Some((1, 1)));
+
+    b.place_editor_caret(source.find("two").unwrap());
+    b.app.editors.get_mut(&editor).unwrap().page.select_blocks(1, 1);
+    key(&mut b, Key::Named(Named::Tab), Modifiers::empty());
+    assert_eq!(b.app.editors[&editor].page.text(), "- one\n  - two\n");
+}
+
+#[test]
 fn vertical_arrows_keep_their_column_between_list_items_and_paragraphs() {
     for (source, middle) in
         [("- WWWWWW first\n- x\n- WWWWWW last\n", Some("- x")), ("WWWWWW first\n\n\nWWWWWW last\n", None)]

@@ -85,7 +85,12 @@ impl App {
                 Task::none()
             }
             Effect::RenameAsset(path, name) => {
-                let result = self.asset_doc_dir(&path).and_then(|d| pkm::assets::rename(&path, &name, &d));
+                let Some(editor) = self.editors.get(&id) else { return Task::none() };
+                let result = if paths::is_strictly_inside(&path, &editor.assets_dir()) {
+                    self.asset_doc_dir(&path).and_then(|d| pkm::assets::rename(&path, &name, &d))
+                } else {
+                    Err(format!("{} is not in this page's assets folder.", file_name(&path)))
+                };
                 if let Some(editor) = self.editors.get_mut(&id) {
                     match result {
                         Ok(Some(new)) => editor.asset_renamed(&path, &new),
@@ -94,6 +99,16 @@ impl App {
                     }
                 }
                 Task::none()
+            }
+            Effect::MoveAssetInHistory { from, to, back } => {
+                let result = self.asset_doc_dir(&from).and_then(|d| pkm::assets::move_item(&from, &to, &d));
+                match result {
+                    Ok(()) => self.editor_message(id, EditorMsg::AssetHistoryMoved { from, to, back }),
+                    Err(error) => {
+                        let action = if back { "undo" } else { "redo" };
+                        self.report_in_editor(id, Err(format!("Could not {action} rename. {error}")))
+                    }
+                }
             }
             Effect::DeleteAsset(path) => {
                 let remove = self.remover;

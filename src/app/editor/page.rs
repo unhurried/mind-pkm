@@ -12,7 +12,7 @@
 
 use crate::markdown::blanks::{self, BlankLine};
 use crate::markdown::edit::{self, CodeBody, Edited, Pending, Sel};
-use crate::markdown::history::{History, Snapshot};
+use crate::markdown::history::{AssetRename, History, Snapshot};
 use crate::markdown::lists::{self, Shift};
 use crate::markdown::live::{self, Display};
 use crate::markdown::page::PageText;
@@ -1197,19 +1197,19 @@ impl Page {
     /// leaves a new empty paragraph, whose place is between blocks: then
     /// when the paragraph is left.
     pub fn apply(&mut self, edited: Edited) {
-        self.apply_edit(edited, true);
+        self.apply_edit(edited, true, None);
     }
 
     /// Applies a structural edit whose mapped selection endpoints identify
     /// the blocks that stay selected.
     pub fn apply_to_blocks(&mut self, edited: Edited) {
-        let sel = self.apply_edit(edited, true);
+        let sel = self.apply_edit(edited, true, None);
         if let (Some(anchor), Some(head)) = (self.doc.block_at(sel.anchor), self.doc.block_at(sel.head)) {
             self.select_blocks(anchor, head);
         }
     }
 
-    fn apply_edit(&mut self, mut edited: Edited, tidy: bool) -> Sel {
+    fn apply_edit(&mut self, mut edited: Edited, tidy: bool, rename: Option<AssetRename>) -> Sel {
         let before = self.snapshot();
         let changed = edited.text != self.text;
         // The parse of the text, when tidying it gave one.
@@ -1251,7 +1251,9 @@ impl Page {
                 self.place(edited.sel)
             }
         }
-        if changed {
+        if let Some(rename) = rename {
+            self.history.record_asset_rename(before, rename);
+        } else if changed {
             self.history.record(before, None, Instant::now());
         }
         self.history.break_typing();
@@ -1286,7 +1288,19 @@ impl Page {
     /// Replaces the text (one undoable change) and puts the cursor at `sel`,
     /// as it is: no list is tidied (find and replace, the source mode).
     pub fn set_text(&mut self, text: String, sel: Sel) {
-        self.apply_edit(Edited { text, sel, pending: None }, false);
+        self.apply_edit(Edited { text, sel, pending: None }, false, None);
+    }
+
+    pub(super) fn record_asset_rename(&mut self, rename: AssetRename, text: String, sel: Sel) {
+        if text == self.text {
+            self.history.record_asset_rename(self.snapshot(), rename);
+        } else {
+            self.apply_edit(Edited { text, sel, pending: None }, false, Some(rename));
+        }
+    }
+
+    pub(super) fn next_asset_rename(&self, back: bool) -> Option<&AssetRename> {
+        self.history.next_asset_rename(back)
     }
 
     /// Takes the source mode's text as the page's.
@@ -1298,15 +1312,8 @@ impl Page {
         self.sel = sel;
     }
 
-    pub fn undo(&mut self) -> bool {
-        self.time_travel(true)
-    }
-
-    pub fn redo(&mut self) -> bool {
-        self.time_travel(false)
-    }
-
-    fn time_travel(&mut self, back: bool) -> bool {
+    /// Applies a history step after any associated asset has been moved.
+    pub(super) fn restore_history(&mut self, back: bool) -> bool {
         let current = self.snapshot();
         let step = if back { self.history.undo(current) } else { self.history.redo(current) };
         let Some(s) = step else { return false };
@@ -1548,7 +1555,7 @@ mod tests {
         assert_eq!(p.text, "one\n\ntwo!!\n");
         assert_eq!(p.sel, Sel::caret(10));
         assert!(p.is_dirty());
-        assert!(p.undo());
+        assert!(p.restore_history(true));
         assert_eq!(p.text, "one\n\ntwo\n");
         assert!(!p.is_dirty());
     }
@@ -1564,10 +1571,10 @@ mod tests {
             p.perform(Action::Move(Motion::Right));
             typing(&mut p, "語");
             assert_eq!(p.text(), source.replace('x', "x日本語"));
-            assert!(p.undo());
+            assert!(p.restore_history(true));
             assert_eq!(p.text(), source.replace('x', "x日本"));
             assert_eq!(p.sel(), Sel::caret(start + "日本".len()));
-            assert!(p.undo());
+            assert!(p.restore_history(true));
             assert_eq!(p.text(), source);
             assert_eq!(p.sel(), Sel::caret(start));
         }
@@ -1636,8 +1643,8 @@ mod tests {
             (r + 1, 0)
         });
         assert_eq!(p.active.as_ref().unwrap().table().unwrap().table.rows.len(), 3);
-        assert!(p.undo());
-        assert!(p.undo());
+        assert!(p.restore_history(true));
+        assert!(p.restore_history(true));
         assert_eq!(p.text, "x\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
     }
 }

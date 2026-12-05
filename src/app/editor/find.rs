@@ -4,8 +4,13 @@ use super::page::{content_sel, move_content};
 use super::{Editor, EditorMsg};
 use crate::markdown::edit::{self, Sel};
 use crate::markdown::find;
-use iced::Task;
-use iced::widget::operation;
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::widget::operation::Focusable;
+use iced::advanced::widget::{Operation, Tree, Widget, operation::focusable, tree};
+use iced::advanced::{Clipboard, Shell, overlay, renderer};
+use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::widget::{Id, operation};
+use iced::{Element, Event, Length, Rectangle, Renderer, Size, Task, Theme, Vector, mouse};
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,6 +211,141 @@ impl Editor {
             Some(i) => format!("{} of {n}", i + 1),
             None if n == 0 => "No results".to_string(),
             None => format!("{n} found"),
+        }
+    }
+}
+
+/// Moves focus while the widget handles Tab. Iced can deliver the next
+/// keystroke in the same batch, before the application runs a focus task.
+pub(super) fn tab_between_fields<'a>(
+    content: impl Into<Element<'a, EditorMsg>>,
+    find: Id,
+    replace: Id,
+) -> Element<'a, EditorMsg> {
+    Element::new(ReplaceFields { content: content.into(), find, replace })
+}
+
+struct ReplaceFields<'a> {
+    content: Element<'a, EditorMsg>,
+    find: Id,
+    replace: Id,
+}
+
+impl Widget<EditorMsg, Theme, Renderer> for ReplaceFields<'_> {
+    fn tag(&self) -> tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, op: &mut dyn Operation) {
+        self.content.as_widget_mut().operate(tree, layout, renderer, op);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, EditorMsg>,
+        viewport: &Rectangle,
+    ) {
+        let widget = self.content.as_widget_mut();
+        if let Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Tab), modifiers, .. }) = event
+            && (modifiers.is_empty() || *modifiers == Modifiers::SHIFT)
+            && !shell.is_event_captured()
+        {
+            let mut other = OtherField { find: &self.find, replace: &self.replace, next: None };
+            widget.operate(tree, layout, renderer, &mut other);
+            if let Some(next) = other.next {
+                widget.operate(tree, layout, renderer, &mut focusable::focus(next));
+                shell.capture_event();
+                shell.request_redraw();
+                return;
+            }
+        }
+        widget.update(tree, event, layout, cursor, renderer, clipboard, shell, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, EditorMsg, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(tree, layout, renderer, viewport, translation)
+    }
+}
+
+struct OtherField<'a> {
+    find: &'a Id,
+    replace: &'a Id,
+    next: Option<Id>,
+}
+
+impl Operation for OtherField<'_> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
+        if state.is_focused() {
+            if id == Some(self.find) {
+                self.next = Some(self.replace.clone());
+            } else if id == Some(self.replace) {
+                self.next = Some(self.find.clone());
+            }
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use super::Ctx;
 use super::theme::{OUTLINE_WIDTH, Palette};
-use crate::app::editor::find::FindBar;
+use crate::app::editor::find::{FindBar, tab_between_fields};
 use crate::app::editor::keys::{EditorCommand, MENUS, PAGE_MENU, TABLE_MENU, TableMenuItem};
 use crate::app::editor::modal::modal;
 use crate::app::editor::outline;
@@ -154,11 +154,11 @@ impl Editor {
                     .align_y(Alignment::Center),
             );
         }
-        container(rows)
+        let panel = container(rows)
             .padding([6, 10])
             .width(Fill)
-            .style(move |_| container::background(p.bar_bg).border(border::color(p.border).width(1)))
-            .into()
+            .style(move |_| container::background(p.bar_bg).border(border::color(p.border).width(1)));
+        if bar.replacing { tab_between_fields(panel, self.id("find"), self.id("replace")) } else { panel.into() }
     }
 
     pub(super) fn status_bar(&self, p: Palette, prefs: &EditorPrefs) -> Element<'_, EditorMsg> {

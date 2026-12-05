@@ -1,7 +1,9 @@
 //! Undo and redo for a page: snapshots of the whole text with the selection
-//! (pages are small), consecutive typing counting as one change.
+//! (pages are small), consecutive typing counting as one change. An asset
+//! rename keeps its paths with the text change.
 
 use super::edit::Sel;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// At most this many changes are kept.
@@ -15,10 +17,23 @@ pub struct Snapshot {
     pub sel: Sel,
 }
 
+/// Both names of an item, relative to the page's assets folder.
+#[derive(Debug)]
+pub(crate) struct AssetRename {
+    pub old: PathBuf,
+    pub new: PathBuf,
+}
+
+#[derive(Debug)]
+struct Step {
+    snapshot: Snapshot,
+    rename: Option<AssetRename>,
+}
+
 #[derive(Debug, Default)]
 pub struct History {
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// When and where the last typed character went, and whether it ended a word.
     typing: Option<(Instant, usize, bool)>,
 }
@@ -33,10 +48,24 @@ impl History {
         };
         self.typing = typed.map(|(c, at)| (now, at + c.len_utf8(), c.is_whitespace()));
         self.redo.clear();
-        if joins {
-            return;
+        if !joins {
+            self.push_undo(Step { snapshot: before, rename: None });
         }
-        self.undo.push(before);
+    }
+
+    pub(crate) fn record_asset_rename(&mut self, before: Snapshot, rename: AssetRename) {
+        self.break_typing();
+        self.redo.clear();
+        self.push_undo(Step { snapshot: before, rename: Some(rename) });
+    }
+
+    pub(crate) fn next_asset_rename(&self, back: bool) -> Option<&AssetRename> {
+        let steps = if back { &self.undo } else { &self.redo };
+        steps.last()?.rename.as_ref()
+    }
+
+    fn push_undo(&mut self, step: Step) {
+        self.undo.push(step);
         if self.undo.len() > MAX_STEPS {
             self.undo.remove(0);
         }
@@ -48,17 +77,17 @@ impl History {
     }
 
     pub fn undo(&mut self, current: Snapshot) -> Option<Snapshot> {
-        let previous = self.undo.pop()?;
-        self.redo.push(current);
+        let Step { snapshot, rename } = self.undo.pop()?;
+        self.redo.push(Step { snapshot: current, rename });
         self.typing = None;
-        Some(previous)
+        Some(snapshot)
     }
 
     pub fn redo(&mut self, current: Snapshot) -> Option<Snapshot> {
-        let next = self.redo.pop()?;
-        self.undo.push(current);
+        let Step { snapshot, rename } = self.redo.pop()?;
+        self.undo.push(Step { snapshot: current, rename });
         self.typing = None;
-        Some(next)
+        Some(snapshot)
     }
 
     /// Forgets every change.

@@ -359,6 +359,7 @@ impl Editor {
                 | EditorMsg::Bind(_)
                 | EditorMsg::Key(_)
                 | EditorMsg::Find(_)
+                | EditorMsg::AssetHistoryMoved { .. }
                 | EditorMsg::Live(_)
                 | EditorMsg::VerticalHit { .. }
         );
@@ -658,6 +659,13 @@ impl Editor {
             }
             EditorMsg::Table(msg) => self.table_message(msg, effects),
             EditorMsg::Assets(msg) => self.assets_message(msg, effects),
+            EditorMsg::AssetHistoryMoved { from, to, back } => {
+                self.asset_moved(&from, &to);
+                let task = self.restore_history(back);
+                let action = if back { "restored" } else { "renamed" };
+                self.status.set(format!("{action} {}", crate::paths::file_name(&to)));
+                task
+            }
             EditorMsg::ExportTo(pdf, out) => self.export_to(pdf, out),
             EditorMsg::OpenChosen(path) => {
                 effects.extend(path.map(Effect::OpenInEditor));

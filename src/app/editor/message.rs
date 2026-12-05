@@ -88,6 +88,12 @@ pub enum EditorMsg {
     Find(FindMsg),
     Table(TableMsg),
     Assets(AssetsMsg),
+    /// A filesystem rename succeeded, so its history step can be applied.
+    AssetHistoryMoved {
+        from: PathBuf,
+        to: PathBuf,
+        back: bool,
+    },
     /// From the widget editing a block in its rendered form.
     Live(LiveMsg),
     /// The laid-out destination of a cross-block vertical move.
@@ -190,5 +196,10 @@ pub enum Effect {
     /// Open the right-click menu of an item of the assets pane, saying whether it may be changed.
     AssetMenu(PathBuf),
     RenameAsset(PathBuf, String),
+    MoveAssetInHistory {
+        from: PathBuf,
+        to: PathBuf,
+        back: bool,
+    },
     DeleteAsset(PathBuf),
 }

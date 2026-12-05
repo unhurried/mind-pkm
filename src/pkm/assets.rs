@@ -73,18 +73,26 @@ pub fn rename(item: &Path, new_name: &str, doc_dir: &Path) -> Result<Option<Path
         return Err(format!("invalid name: {new_name}"));
     }
     let target = item.with_file_name(new_name);
-    if !can_change(item, doc_dir) || !can_change(&target, doc_dir) {
-        return Err(format!("failed to rename {old_name}: not in the document directory"));
-    }
-    // A name differing only in case is the same file on Windows: renamed, not taken.
-    if target.symlink_metadata().is_ok() && !paths::same_file(item, &target) {
-        return Err(format!("{new_name} already exists."));
-    }
-    let source = paths::resolve_inside(item, doc_dir).map_err(|e| format!("failed to rename {old_name}: {e}"))?;
-    let destination =
-        paths::resolve_inside(&target, doc_dir).map_err(|e| format!("failed to rename {old_name}: {e}"))?;
-    std::fs::rename(source, destination).map_err(|e| format!("failed to rename {old_name}: {e}"))?;
+    move_item(item, &target, doc_dir)?;
     Ok(Some(target))
+}
+
+/// Moves an asset to an exact path, including restoring a previous name.
+pub(crate) fn move_item(item: &Path, target: &Path, doc_dir: &Path) -> Result<(), String> {
+    use std::io::ErrorKind;
+    let old_name = paths::file_name(item);
+    let failed = |e| format!("failed to rename {old_name}: {e}");
+    let source = paths::resolve_inside(item, doc_dir).map_err(failed)?;
+    let destination = paths::resolve_inside(target, doc_dir).map_err(failed)?;
+    // A name differing only in case is the same file on Windows: renamed, not taken.
+    if !paths::same_file(item, target) {
+        match destination.symlink_metadata() {
+            Ok(_) => return Err(format!("{} already exists.", paths::file_name(target))),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    std::fs::rename(source, destination).map_err(failed)
 }
 
 /// Deletes `item` (a folder with all it holds) with `remove`; the application
