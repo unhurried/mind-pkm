@@ -278,7 +278,7 @@ The scrollable map area SHALL extend only a narrow margin (40 px, independent of
 - **THEN** the root is shown 40 px from the left edge of the map area, vertically as near the middle as scrolling allows
 
 ### Requirement: Map context menus
-Right-clicking a node SHALL open a menu offering New Child Node, New Sibling Node, Edit Node Text, Cut, Copy, Paste, Fold / Unfold, Set Link and the PKM commands Open, Edit, Toggle Checkmark, Add to ToDo, New Page, New Directory, Delete and Open Externally. Right-clicking empty map space SHALL open a menu offering Paste, Center Selected Node, Zoom In, Zoom Out, Reset Zoom and Update Next Steps and Search Index.
+Right-clicking a node SHALL open a menu offering New Child Node, New Sibling Node, Edit Node Text, Cut, Copy, Paste, Fold / Unfold, Set Link and the PKM commands Open, Edit, Toggle Checkmark, Add to ToDo, New Page, New Directory, Delete, Open Externally and Open Assets Directory. Open Assets Directory SHALL open the existing assets directory of a single selected page in the system file manager, or report why it cannot. Right-clicking empty map space SHALL open a menu offering Paste, Center Selected Node, Zoom In, Zoom Out, Reset Zoom and Update Next Steps and Search Index.
 
 #### Scenario: Right-click on empty space
 - **WHEN** empty map space is right-clicked

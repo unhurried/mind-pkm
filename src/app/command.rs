@@ -57,6 +57,7 @@ pub enum Command {
     PkmDeleteNow,
     Update,
     AddAssets,
+    OpenAssetsDirectory,
     FindUnlinked,
     OpenExternally,
     ToggleBuiltinEditor,
@@ -233,6 +234,13 @@ impl App {
                     self.editors_reload(page);
                 }
                 self.report(result);
+                Task::none()
+            }
+            Command::OpenAssetsDirectory => {
+                let result = commands::assets_open_target(doc.map(), &doc.sorted_selection(), focus);
+                if let Some(path) = self.report(result) {
+                    self.open_in_desktop(&path);
+                }
                 Task::none()
             }
             Command::FindUnlinked => {

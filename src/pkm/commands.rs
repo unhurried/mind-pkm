@@ -265,6 +265,22 @@ pub fn delete_execute(
 
 // --- Add Assets ---
 
+/// The existing assets directory of the selected page.
+pub fn assets_open_target(map: &MindMap, selection: &[NodeId], id: NodeId) -> Result<PathBuf, String> {
+    if selection.len() != 1 {
+        return Err("select a single page to open its assets directory.".into());
+    }
+    let doc_dir = load_doc_dir(map)?;
+    if doc_type(map, id, &doc_dir) != Some(DocType::Page) {
+        return Err("target node is not a page.".into());
+    }
+    let assets = assets_dir(&doc_dir, &map.text(id));
+    if !assets.is_dir() {
+        return Err("page assets directory is missing.".into());
+    }
+    Ok(assets)
+}
+
 /// Creates the page's assets directory and links it from the top of the page.
 pub fn add_assets(map: &MindMap, selection: &[NodeId], id: NodeId) -> Result<(), String> {
     if selection.len() > 1 {
@@ -442,6 +458,24 @@ mod tests {
             result.map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn open_assets_requires_one_page_with_an_existing_directory() {
+        let mut f = Fixture::new();
+        let root = f.map.root();
+        let page = f.add_page_node(root, "My Page");
+        f.write_page("My Page", "content");
+        let assets = f.doc_dir.join("My Page.assets");
+        assert_eq!(assets_open_target(&f.map, &[page], page).unwrap_err(), "page assets directory is missing.");
+        assert!(!assets.exists());
+        std::fs::create_dir(&assets).unwrap();
+        assert_eq!(assets_open_target(&f.map, &[page], page).unwrap(), assets);
+        assert_eq!(
+            assets_open_target(&f.map, &[page, root], page).unwrap_err(),
+            "select a single page to open its assets directory."
+        );
+        assert_eq!(assets_open_target(&f.map, &[root], root).unwrap_err(), "target node is not a page.");
     }
 
     #[test]

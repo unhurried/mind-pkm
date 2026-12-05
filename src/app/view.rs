@@ -163,6 +163,7 @@ pub const MENUS: &[Menu<Command>] = &[
             ("Delete without Confirmation", "Ctrl+F11 / Ctrl+Delete", Command::PkmDeleteNow),
             ("Update Next Steps and Search Index", "F12", Command::Update),
             ("Add Assets", "", Command::AddAssets),
+            ("Open Assets Directory", "", Command::OpenAssetsDirectory),
             ("Find Unlinked", "", Command::FindUnlinked),
             ("Open Externally", "", Command::OpenExternally),
             ("Use Built-in Editor", "", Command::ToggleBuiltinEditor),
@@ -192,6 +193,7 @@ pub const NODE_MENU: &[Option<Command>] = &[
     Some(Command::NewDirectory),
     Some(Command::PkmDelete),
     Some(Command::OpenExternally),
+    Some(Command::OpenAssetsDirectory),
 ];
 
 /// The right-click menu of empty map space.
