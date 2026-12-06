@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.37.0](https://github.com/unhurried/mind-pkm/compare/v0.36.0...v0.37.0) (2026-12-06)
+
+### Features
+
+* feat(editor): export page selections as HTML and PDF ([174bc1a](https://github.com/unhurried/mind-pkm/commit/174bc1a))
+
+### Bug Fixes
+
+* fix(release): include third-party license notices ([55dfa99](https://github.com/unhurried/mind-pkm/commit/55dfa99))
+* fix(security): restrict document-directed file access ([3ee0331](https://github.com/unhurried/mind-pkm/commit/3ee0331))
+
 ## [0.36.0](https://github.com/unhurried/mind-pkm/compare/v0.35.1...v0.36.0) (2026-12-05)
 
 ### Features
