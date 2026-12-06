@@ -169,6 +169,21 @@ fn file_open_opens_the_chosen_file_in_a_window_of_its_own() {
 }
 
 #[test]
+fn an_unsupported_link_shows_an_error_in_its_editor() {
+    let (mut app, f, _, _) = app_with_page("note");
+    let id = open_with_f1(&mut app);
+    // The attachment is inert. Its extension is outside the desktop allowlist.
+    std::fs::write(f.doc_dir.join("attachment.unknown"), "test attachment").unwrap();
+    send(&mut app, Message::Window(id, WindowEvent::Key(keyboard::Event::ModifiersChanged(Modifiers::CTRL))));
+    for dest in ["unsupported:example", "attachment.unknown"] {
+        editor(&mut app, id, EditorMsg::Link(dest.into(), 0));
+        let dialog = app.editors.get_mut(&id).unwrap().dialogs.pop_front();
+        assert!(matches!(dialog, Some(EditorDialog::Message(m)) if m.starts_with("blocked") && m.contains(dest)));
+    }
+    assert_eq!(app.editors.len(), 1);
+}
+
+#[test]
 fn file_open_brings_an_open_file_to_the_front() {
     let (mut app, f, _, _) = app_with_page("one\n");
     let other = f.write_page("Other", "x");

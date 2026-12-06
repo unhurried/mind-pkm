@@ -959,3 +959,10 @@ Each editable blank row SHALL have the height and surrounding spacing of a one-l
 - **WHEN** several editable rows appear consecutively and a user fills any one of them with one line of body text
 - **THEN** the row and the following content stay at the same height and position
 - **AND** the remaining blank rows are still editable
+
+### Requirement: Safe external page links
+Following a page link or opening an attachment SHALL pass only HTTP, HTTPS and mailto URLs, directories and recognized document, image and media files to the desktop. Unsupported schemes, launchable file types and Windows network paths SHALL produce an error in the editor.
+
+#### Scenario: Unsupported page link
+- **WHEN** the user follows a page link with an unsupported URL scheme
+- **THEN** the editor shows an error without opening the destination

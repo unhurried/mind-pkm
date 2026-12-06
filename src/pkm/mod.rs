@@ -10,7 +10,9 @@ pub mod commands;
 pub mod filter;
 pub mod next_steps;
 
-use crate::markdown::page::{read_page, strip_bom, write_page};
+use crate::markdown::page::strip_bom;
+#[cfg(test)]
+use crate::markdown::page::{read_page, write_page};
 use crate::mindmap::{MindMap, NodeId};
 use crate::paths;
 use chrono::NaiveDate;
@@ -143,10 +145,12 @@ pub fn doc_type(map: &MindMap, id: NodeId, doc_dir: &Path) -> Option<DocType> {
 
 /// doc_type() for a node's text and linked file (usable off the UI thread).
 pub fn doc_type_of(text: &str, linked: &Path, doc_dir: &Path) -> Option<DocType> {
-    let links = |p: &Path| paths::same_file(linked, p) && paths::is_strictly_inside(p, doc_dir);
-    if links(&page_file(doc_dir, text)) && linked.is_file() {
+    let target = |p: PathBuf| {
+        if paths::same_file(linked, &p) { paths::resolve_inside(&p, doc_dir).ok() } else { None }
+    };
+    if is_valid_name(text) && target(page_file(doc_dir, text)).is_some_and(|p| p.is_file()) {
         Some(DocType::Page)
-    } else if links(&directory_dir(doc_dir, text)) && linked.is_dir() {
+    } else if is_valid_directory_name(text) && target(directory_dir(doc_dir, text)).is_some_and(|p| p.is_dir()) {
         Some(DocType::Directory)
     } else {
         None

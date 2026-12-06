@@ -2935,6 +2935,8 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "unicode-width",
+ "usvg",
+ "windows-sys 0.61.2",
  "winresource",
  "zip",
 ]

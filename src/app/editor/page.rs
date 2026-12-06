@@ -330,9 +330,28 @@ impl Page {
 
     pub fn save(&mut self) -> Result<(), String> {
         PageText { text: self.text.clone(), crlf: self.crlf }.write(&self.path)?;
+        self.mark_saved();
+        Ok(())
+    }
+
+    pub(crate) fn save_in(&mut self, doc_dir: &Path) -> Result<(), String> {
+        let error = |e| format!("failed to save {}: {e}", self.path.display());
+        let path = crate::paths::resolve_inside(&self.path, doc_dir).map_err(error)?;
+        let original = std::fs::OpenOptions::new().write(true).open(&path).map_err(error)?;
+        let permissions = original.metadata().map_err(error)?.permissions();
+        drop(original);
+        let text = PageText { text: self.text.clone(), crlf: self.crlf }.encoded_text();
+        crate::markdown::page::stage_page(&path, &text, permissions)
+            .map_err(error)?
+            .persist(&path)
+            .map_err(|e| error(e.error))?;
+        self.mark_saved();
+        Ok(())
+    }
+
+    fn mark_saved(&mut self) {
         self.saved = self.text.clone();
         self.modified = modified_time(&self.path);
-        Ok(())
     }
 
     /// Takes the file as it is on disk as seen, keeping the text, which is

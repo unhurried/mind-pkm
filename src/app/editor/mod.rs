@@ -150,6 +150,7 @@ pub struct Editor {
     /// Whether the image files the page shows exist, as looked up since the
     /// window last got the focus (`is_image_file`).
     image_files: RefCell<HashMap<PathBuf, bool>>,
+    svg_files: RefCell<HashMap<PathBuf, Option<iced::widget::svg::Handle>>>,
     /// The images the page holds in `data:` URLs, decoded (`data_image`).
     data_images: RefCell<DataImages>,
     /// The status bar's counts, as last counted.
@@ -250,6 +251,7 @@ impl Editor {
             context_menu: None,
             context_menu_blocks: false,
             image_files: RefCell::default(),
+            svg_files: RefCell::default(),
             data_images: RefCell::default(),
             counted: RefCell::default(),
             entries: RefCell::default(),
@@ -270,7 +272,25 @@ impl Editor {
     /// the window got the focus, with the tick, after files were inserted or
     /// the assets pane was read (files may have changed meanwhile).
     fn is_image_file(&self, path: &Path) -> bool {
-        *self.image_files.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| path.is_file())
+        *self
+            .image_files
+            .borrow_mut()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| crate::paths::is_local_disk_path(path) && path.is_file())
+    }
+
+    fn svg_file(&self, path: &Path) -> Option<iced::widget::svg::Handle> {
+        self.svg_files
+            .borrow_mut()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                if !crate::paths::is_local_disk_path(path) {
+                    return None;
+                }
+                let bytes = std::fs::read(path).ok()?;
+                render::document_svg(&bytes).ok()
+            })
+            .clone()
     }
 
     /// The image a `data:` URL `src` of the page holds (None when `src` is
@@ -295,7 +315,10 @@ impl Editor {
         cache.used.insert(key);
         let handle = cache.handles.entry(key).or_insert_with(|| {
             match images::data_image(src).unwrap_or_else(|| Err(String::new())) {
-                Ok(data) if data.svg => DataHandle::Svg(iced::widget::svg::Handle::from_memory(data.bytes)),
+                Ok(data) if data.svg => match render::document_svg(&data.bytes) {
+                    Ok(handle) => DataHandle::Svg(handle),
+                    Err(e) => DataHandle::Invalid(e),
+                },
                 Ok(data) => DataHandle::Raster(iced::widget::image::Handle::from_bytes(data.bytes)),
                 Err(e) => DataHandle::Invalid(e),
             }
@@ -306,6 +329,7 @@ impl Editor {
     /// Looks the images up again when they are next shown.
     pub(super) fn forget_image_files(&mut self) {
         self.image_files.get_mut().clear();
+        self.svg_files.get_mut().clear();
     }
 
     pub fn title(&self) -> String {
@@ -753,21 +777,19 @@ struct CursorState {
 pub enum LinkTarget {
     /// A Markdown file, opened in the editor.
     Page(PathBuf),
-    /// A file, directory or URL for the default application.
+    /// A file or directory for the default application.
+    File(PathBuf),
+    /// A URL for the default application.
     External(String),
 }
 
 /// A link of the page at `page` resolved: relative paths against the page's directory.
 pub fn resolve_link(page: &Path, dest: &str) -> LinkTarget {
     let dest = dest.trim();
-    let is_url = dest.contains("://") || dest.starts_with("mailto:");
-    if is_url && !dest.starts_with("file:") {
-        return LinkTarget::External(dest.to_string());
-    }
     let path = crate::markdown::images::local_path(page, dest, None);
     match path {
         Some(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) => LinkTarget::Page(p),
-        Some(p) => LinkTarget::External(p.display().to_string()),
+        Some(p) => LinkTarget::File(p),
         None => LinkTarget::External(dest.to_string()),
     }
 }

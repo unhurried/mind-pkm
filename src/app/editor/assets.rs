@@ -245,7 +245,7 @@ impl Editor {
                     _ if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) => {
                         effects.push(Effect::OpenPage(path))
                     }
-                    _ => effects.push(Effect::OpenExternal(path.display().to_string())),
+                    _ => effects.push(Effect::OpenExternalPath(path)),
                 }
             }
             AssetsMsg::RightClicked(path) => {

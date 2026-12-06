@@ -3,7 +3,7 @@
 //! doing what they ask (`Effect`), the settings they share, and keeping them
 //! in step with what the PKM commands do to their files.
 
-use super::command::open_with_default;
+use super::command::{open_link_url, open_with_default};
 use super::editor::{AssetsMsg, Editor, EditorDialog, EditorMsg, EditorPrefs, Effect, opens_in_editor};
 use super::file::file_name;
 use super::{App, Message, blocking, settings, window_settings};
@@ -41,14 +41,7 @@ impl App {
                 let opened = self.try_open_in_editor(&path);
                 self.report_in_editor(id, opened)
             }
-            Effect::OpenExternal(target) => {
-                if let Err(e) = opener::open(&target)
-                    && let Some(editor) = self.editors.get_mut(&id)
-                {
-                    editor.dialogs.push_back(EditorDialog::Message(format!("failed to open {target}: {e}")));
-                }
-                Task::none()
-            }
+            Effect::OpenExternal(target) => self.report_in_editor(id, open_link_url(&target).map(|()| Task::none())),
             Effect::OpenExternalPath(path) => {
                 let opened = open_with_default(&path).map(|()| Task::none());
                 self.report_in_editor(id, opened)
@@ -211,6 +204,9 @@ impl App {
 
     /// Opens a file as `open_page` does; the error if it can't be opened.
     fn try_open_page(&mut self, path: &Path) -> Result<Task<Message>, String> {
+        if !paths::is_local_disk_path(path) {
+            return Err(format!("blocked an unsupported file or location: {}", path.display()));
+        }
         if !opens_in_editor(path, self.editor_prefs.builtin) {
             open_with_default(path)?;
             return Ok(Task::none());
@@ -268,11 +264,15 @@ impl App {
     /// are saved. The error of the first that can't be.
     pub(super) fn save_editors_of(&mut self, paths: &[PathBuf]) -> Result<(), String> {
         let ids: Vec<window::Id> = paths.iter().flat_map(|p| self.editors_of(p)).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let doc_dir = pkm::load_doc_dir(self.doc.as_ref().expect("PKM command has a map").map())?;
         for id in ids {
             if let Some(editor) = self.editors.get_mut(&id)
                 && editor.page.is_dirty()
             {
-                editor.page.save()?;
+                editor.page.save_in(&doc_dir)?;
             }
         }
         Ok(())

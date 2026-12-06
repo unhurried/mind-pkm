@@ -29,7 +29,7 @@ use crate::markdown::{BlockKind, images, table};
 use iced::advanced::text::Wrapping;
 use iced::widget::text_editor::Content;
 use iced::widget::{
-    Column, Row, button, column, container, image, mouse_area, row, space, svg, text, text_editor, text_input,
+    Column, Row, button, column, container, image, mouse_area, row, space, text, text_editor, text_input,
 };
 use iced::{Alignment, Background, Color, Element, Fill, Font, Padding, Theme, border};
 
@@ -181,12 +181,15 @@ fn live_runs(
                             Ok(DataHandle::Invalid(e)) => broken(format!("invalid data URL: {e}")),
                             Err(Some(path)) if ctx.editor.is_image_file(&path) => {
                                 if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-                                    RunKind::SvgFile { handle: svg::Handle::from_path(&path), max_width }
+                                    ctx.editor
+                                        .svg_file(&path)
+                                        .map(|handle| RunKind::SvgFile { handle, max_width })
+                                        .unwrap_or_else(|| broken(format!("invalid SVG: {src}")))
                                 } else {
                                     RunKind::Image { handle: image::Handle::from_path(&path), max_width }
                                 }
                             }
-                            Err(Some(_)) => broken(format!("missing: {src}")),
+                            Err(Some(_)) => broken(format!("missing or unavailable: {src}")),
                             Err(None) => RunKind::Label {
                                 text: format!("🖼 {} {src}", if alt.is_empty() { "image" } else { alt }),
                                 look: TextLook {

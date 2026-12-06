@@ -6,6 +6,7 @@ use super::node_edit::EditFor;
 use super::ui::zoom_step;
 use super::{App, MapMsg, Message, blocking, settings, viewport};
 use crate::mindmap::{MindMap, NodeId, Subtree};
+use crate::paths;
 use crate::pkm::commands::{self, EditKind};
 use crate::pkm::filter::FILTER_HELP_MESSAGE;
 use crate::pkm::{self, next_steps};
@@ -380,10 +381,9 @@ impl App {
         }
         if let Some(file) = doc.map().link_file(id) {
             return self.open_page(&file);
-        } else if let Some(link) = doc.map().link(id).map(str::to_string)
-            && let Err(e) = opener::open(&link)
-        {
-            self.message(format!("failed to open {link}: {e}"));
+        } else if let Some(link) = doc.map().link(id) {
+            let opened = open_link_url(link);
+            self.report(opened);
         }
         Task::none()
     }
@@ -424,9 +424,40 @@ impl App {
     }
 }
 
-/// Opens a file or directory with its default application; the error if that fails.
+/// Open only web and email URLs from documents.
+pub(super) fn open_link_url(link: &str) -> Result<(), String> {
+    let link = link.trim();
+    let allowed = paths::scheme_of(link)
+        .is_some_and(|scheme| ["https", "http", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s)));
+    if !allowed || link.contains(char::is_control) {
+        return Err(format!("blocked an unsupported link: {link}"));
+    }
+    opener::open(link).map_err(|e| format!("failed to open {link}: {e}"))
+}
+
+/// Only known document and media types can be handed to the operating system.
+/// Check the resolved target as well, since a link can point to another file type.
 pub(super) fn open_with_default(path: &Path) -> Result<(), String> {
-    opener::open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))
+    const OPENABLE: &[&str] = &[
+        "md", "markdown", "txt", "pdf", "csv", "docx", "xlsx", "pptx", "odt", "ods", "odp", "mp3", "mp4", "wav",
+        "flac", "ogg", "webm", "mov",
+    ];
+    let blocked = || format!("blocked an unsupported file or location: {}", path.display());
+    let path = paths::normalize(path);
+    if !paths::is_local_disk_path(&path) {
+        return Err(blocked());
+    }
+    let resolved = path.canonicalize().map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let supported = |p: &Path| {
+        crate::markdown::images::is_image(p)
+            || p.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| OPENABLE.iter().any(|s| ext.eq_ignore_ascii_case(s)))
+    };
+    if !resolved.is_dir() && !(resolved.is_file() && supported(&path) && supported(&resolved)) {
+        return Err(blocked());
+    }
+    opener::open(&resolved).map_err(|e| format!("failed to open {}: {e}", path.display()))
 }
 
 /// The subtrees as indented text, one node per line (the format `insert_outline` reads).

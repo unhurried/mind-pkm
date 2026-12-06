@@ -252,12 +252,12 @@ pub(super) fn image_view<'a>(inline: &Inline, ctx: &Ctx<'a>, width: f32, block: 
         None => match images::image_path(editor.page.path(), editor.page.text(), src) {
             Some(path) if editor.is_image_file(&path) => {
                 if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-                    svg_view(svg::Handle::from_path(&path))
+                    editor.svg_file(&path).map(svg_view).unwrap_or_else(|| broken(format!("invalid SVG: {src}")))
                 } else {
                     image_view(image::Handle::from_path(&path))
                 }
             }
-            Some(_) => broken(format!("missing: {src}")),
+            Some(_) => broken(format!("missing or unavailable: {src}")),
             None => rich(
                 vec![
                     Span::new(format!("🖼 {} ", if alt.is_empty() { "image" } else { alt })).color(p.muted),

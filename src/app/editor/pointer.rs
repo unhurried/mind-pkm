@@ -186,6 +186,7 @@ impl Editor {
         }
         match resolve_link(self.page.path(), dest) {
             LinkTarget::Page(path) => effects.push(Effect::OpenPage(path)),
+            LinkTarget::File(path) => effects.push(Effect::OpenExternalPath(path)),
             LinkTarget::External(target) => effects.push(Effect::OpenExternal(target)),
         }
         Task::none()

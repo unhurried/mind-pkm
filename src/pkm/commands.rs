@@ -12,6 +12,15 @@ pub const DEFAULT_TEMPLATE: &str = include_str!("../../assets/template.md");
 
 const UNLINKED_NODE_NAME: &str = "unlinked";
 
+fn checked_path(path: &Path, root: &Path) -> Result<PathBuf, String> {
+    paths::resolve_inside(path, root).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+// Retain the requested last component for case-only renames on Windows.
+fn rename_destination(path: &Path, root: &Path) -> Result<PathBuf, String> {
+    Ok(checked_path(path, root)?.with_file_name(paths::file_name(path)))
+}
+
 fn doc_dir_if_linked(map: &MindMap, id: NodeId) -> Result<Option<PathBuf>, String> {
     if linked_file(map, id).is_none() { Ok(None) } else { load_doc_dir(map).map(Some) }
 }
@@ -57,6 +66,9 @@ pub fn rename(map: &mut MindMap, id: NodeId, kind: DocType, new_name: &str) -> R
         return Err("new name includes invalid characters".into());
     }
     let doc_dir = load_doc_dir(map)?;
+    if doc_type(map, id, &doc_dir) != Some(kind) {
+        return Err("target is not a page or directory inside the document directory.".into());
+    }
     match kind {
         DocType::Page => rename_page(map, &doc_dir, id, new_name),
         DocType::Directory => rename_directory(map, &doc_dir, id, new_name),
@@ -65,10 +77,14 @@ pub fn rename(map: &mut MindMap, id: NodeId, kind: DocType, new_name: &str) -> R
 
 fn rename_page(map: &mut MindMap, doc_dir: &Path, id: NodeId, new_name: &str) -> Result<(), String> {
     let old_name = map.text(id);
-    let page = page_file(doc_dir, &old_name);
-    let assets = assets_dir(doc_dir, &old_name);
-    let new_page = page_file(doc_dir, new_name);
-    let new_assets = assets_dir(doc_dir, new_name);
+    let page_link = page_file(doc_dir, &old_name);
+    let assets_link = assets_dir(doc_dir, &old_name);
+    let new_page_link = page_file(doc_dir, new_name);
+    let new_page = rename_destination(&new_page_link, doc_dir)?;
+    let new_assets_link = assets_dir(doc_dir, new_name);
+    let new_assets = rename_destination(&new_assets_link, doc_dir)?;
+    let page = checked_path(&page_link, doc_dir)?;
+    let assets = checked_path(&assets_link, doc_dir)?;
 
     // A case-only rename on a case-insensitive file system names the same file.
     let same = paths::same_file(&page, &new_page);
@@ -78,7 +94,8 @@ fn rename_page(map: &mut MindMap, doc_dir: &Path, id: NodeId, new_name: &str) ->
     if new_assets.exists() && !paths::same_file(&assets, &new_assets) {
         return Err("new page assets directory already exists.".into());
     }
-    let prepared = prepare_renamed_page(&page, &assets, &new_page, &new_assets).map_err(|e| e.to_string())?;
+    let prepared = prepare_renamed_page(&page, &page_link, &assets_link, &new_page_link, &new_assets_link)
+        .map_err(|e| e.to_string())?;
     let has_assets = assets.try_exists().map_err(|e| e.to_string())?;
     std::fs::rename(&page, &new_page).map_err(|_| "failed to rename page file.")?;
     if has_assets && std::fs::rename(&assets, &new_assets).is_err() {
@@ -93,7 +110,7 @@ fn rename_page(map: &mut MindMap, doc_dir: &Path, id: NodeId, new_name: &str) ->
     }
 
     map.set_text(id, new_name);
-    map.set_link_file(id, &new_page);
+    map.set_link_file(id, &new_page_link);
     // The ToDo items copied from this page name it too.
     rename_todo_items(map, doc_dir, &old_name, new_name);
     Ok(())
@@ -103,6 +120,7 @@ fn rename_page(map: &mut MindMap, doc_dir: &Path, id: NodeId, new_name: &str) ->
 /// file then either replaces the complete page or leaves the original intact.
 fn prepare_renamed_page(
     page: &Path,
+    page_link: &Path,
     assets: &Path,
     new_page: &Path,
     new_assets: &Path,
@@ -115,12 +133,9 @@ fn prepare_renamed_page(
     }
     let mut text = String::new();
     original.read_to_string(&mut text)?;
-    let text = crate::markdown::images::rename_page_references(page, assets, new_page, new_assets, strip_bom(&text));
-    let prepared = tempfile::NamedTempFile::new_in(page.parent().expect("page in document directory"))?;
-    crate::markdown::page::write_page_to(prepared.as_file(), &text)?;
-    prepared.as_file().sync_all()?;
-    prepared.as_file().set_permissions(permissions)?;
-    Ok(prepared)
+    let text =
+        crate::markdown::images::rename_page_references(page_link, assets, new_page, new_assets, strip_bom(&text));
+    crate::markdown::page::stage_page(page, &text, permissions)
 }
 
 fn restore_rename(error: String, from: &Path, to: &Path) -> String {
@@ -131,14 +146,15 @@ fn restore_rename(error: String, from: &Path, to: &Path) -> String {
 }
 
 fn rename_directory(map: &mut MindMap, doc_dir: &Path, id: NodeId, new_name: &str) -> Result<(), String> {
-    let old = directory_dir(doc_dir, &map.text(id));
-    let new = directory_dir(doc_dir, new_name);
+    let old = checked_path(&directory_dir(doc_dir, &map.text(id)), doc_dir)?;
+    let new_link = directory_dir(doc_dir, new_name);
+    let new = rename_destination(&new_link, doc_dir)?;
     if new.exists() && !paths::same_file(&old, &new) {
         return Err("new directory already exists.".into());
     }
     std::fs::rename(&old, &new).map_err(|_| "failed to rename directory.")?;
     map.set_text(id, new_name);
-    map.set_link_file(id, &new);
+    map.set_link_file(id, &new_link);
     Ok(())
 }
 
@@ -152,24 +168,38 @@ pub fn new_page(map: &mut MindMap, id: NodeId, template: &str, today: NaiveDate)
     if !is_valid_name(&name) {
         return Err("page name includes invalid characters".into());
     }
-    let page = page_file(&doc_dir, &name);
+    let page_link = page_file(&doc_dir, &name);
+    let page = checked_path(&page_link, &doc_dir)?;
     if page.exists() {
-        map.set_link_file(id, &page);
+        if page.is_file() {
+            map.set_link_file(id, &page_link);
+        }
         return Err("page file already exists.".into());
     }
-    let assets = assets_dir(&doc_dir, &name);
+    let assets = checked_path(&assets_dir(&doc_dir, &name), &doc_dir)?;
     if assets.exists() {
         return Err("page assets directory already exists.".into());
     }
-    std::fs::create_dir(&assets).map_err(|e| e.to_string())?;
-
     let template = strip_bom(template);
     let text = template
         .replace("${page_assets_name}", &paths::file_name(&assets))
         .replace("${today}", &today.format(DATE_FORMAT).to_string());
-    write_page(&page, &text).map_err(|e| e.to_string())?;
-    map.set_link_file(id, &page);
-    Ok(page)
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".mind-pkm-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Match an ordinary new page's permissions, subject to the user's umask.
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut staged = builder.tempfile_in(page.parent().unwrap()).map_err(|e| e.to_string())?;
+    crate::markdown::page::write_page_to(&mut staged, &text).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&assets).map_err(|e| e.to_string())?;
+    if let Err(e) = staged.persist_noclobber(&page) {
+        return Err(undo_assets_creation(e.error, &assets));
+    }
+    map.set_link_file(id, &page_link);
+    Ok(page_link)
 }
 
 /// Creates the directory `<docDir>/<text>/` and links the node to it.
@@ -179,13 +209,14 @@ pub fn new_directory(map: &mut MindMap, id: NodeId) -> Result<PathBuf, String> {
     if !is_valid_directory_name(&name) {
         return Err("directory name includes invalid characters".into());
     }
-    let dir = directory_dir(&doc_dir, &name);
+    let dir_link = directory_dir(&doc_dir, &name);
+    let dir = checked_path(&dir_link, &doc_dir)?;
     if dir.exists() {
         return Err("directory already exists.".into());
     }
     std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    map.set_link_file(id, &dir);
-    Ok(dir)
+    map.set_link_file(id, &dir_link);
+    Ok(dir_link)
 }
 
 // --- Delete (F11) ---
@@ -275,6 +306,7 @@ pub fn assets_open_target(map: &MindMap, selection: &[NodeId], id: NodeId) -> Re
         return Err("target node is not a page.".into());
     }
     let assets = assets_dir(&doc_dir, &map.text(id));
+    checked_path(&assets, &doc_dir)?;
     if !assets.is_dir() {
         return Err("page assets directory is missing.".into());
     }
@@ -291,14 +323,29 @@ pub fn add_assets(map: &MindMap, selection: &[NodeId], id: NodeId) -> Result<(),
         return Err("target node is not a page.".into());
     }
     let name = map.text(id);
-    let page = page_file(&doc_dir, &name);
-    let assets = assets_dir(&doc_dir, &name);
+    let page = checked_path(&page_file(&doc_dir, &name), &doc_dir)?;
+    let assets = checked_path(&assets_dir(&doc_dir, &name), &doc_dir)?;
     if assets.exists() {
         return Err("page assets directory already exists.".into());
     }
+    use std::io::Read;
+    let mut original = std::fs::OpenOptions::new().read(true).write(true).open(&page).map_err(|e| e.to_string())?;
+    let permissions = original.metadata().map_err(|e| e.to_string())?.permissions();
+    let mut text = String::new();
+    original.read_to_string(&mut text).map_err(|e| e.to_string())?;
+    drop(original);
+    let line_end = if text.find('\n').is_some_and(|i| text[..i].ends_with('\r')) { "\r\n" } else { "\n" };
+    let text = format!("[assets]({}){line_end}{line_end}{}", paths::file_name(&assets), strip_bom(&text));
+    let staged = crate::markdown::page::stage_page(&page, &text, permissions).map_err(|e| e.to_string())?;
     std::fs::create_dir(&assets).map_err(|e| e.to_string())?;
-    let text = read_page(&page).map_err(|e| e.to_string())?;
-    write_page(&page, &format!("[assets]({})\n\n{text}", paths::file_name(&assets))).map_err(|e| e.to_string())
+    staged.persist(&page).map(|_| ()).map_err(|e| undo_assets_creation(e.error, &assets))
+}
+
+fn undo_assets_creation(error: std::io::Error, assets: &Path) -> String {
+    match std::fs::remove_dir(assets) {
+        Ok(()) => error.to_string(),
+        Err(e) => format!("{error}. Failed to remove {}: {e}", assets.display()),
+    }
 }
 
 // --- Add to ToDo (F8) ---
@@ -526,6 +573,28 @@ mod tests {
         assert_eq!(f.map.text(n), "Rust Memo");
         assert_eq!(doc_type(&f.map, n, &f.doc_dir), Some(DocType::Page));
         assert_eq!(f.map.text(item), "step (Rust Memo)");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pkm_page_commands_refuse_linked_page_entries() {
+        use std::os::unix::fs::symlink;
+
+        let mut f = Fixture::new();
+        let destination = f.dir.path().join("discard.md");
+        let path = page_file(&f.doc_dir, "Draft");
+        symlink(&destination, &path).unwrap();
+        let root = f.map.root();
+        let node = f.add_page_node(root, "Draft");
+        assert!(new_page(&mut f.map, node, DEFAULT_TEMPLATE, today()).is_err());
+        assert!(!destination.exists());
+        assert!(!assets_dir(&f.doc_dir, "Draft").exists());
+
+        write_page(&destination, "outside").unwrap();
+        assert!(add_assets(&f.map, &[node], node).is_err());
+        assert!(rename(&mut f.map, node, DocType::Page, "Renamed").is_err());
+        assert_eq!(read_page(&destination).unwrap(), "outside");
+        assert!(path.symlink_metadata().unwrap().is_symlink());
     }
 
     #[test]

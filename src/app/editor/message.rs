@@ -179,7 +179,7 @@ pub enum Effect {
     /// Open a Markdown file the user chose in the built-in editor, whether
     /// or not it is turned off.
     OpenInEditor(PathBuf),
-    /// Open a file, directory or URL with its default application.
+    /// Open a web or email URL with its default application.
     OpenExternal(String),
     /// Open a filesystem path with its default application.
     OpenExternalPath(PathBuf),

@@ -149,7 +149,7 @@ fn double_clicking_an_asset_opens_it() {
     let (mut app, f, id) = app_with_assets("x\n", &["report.pdf", "notes.md"]);
     let pdf = asset(&f, "report.pdf");
     let effects = effects_of(&mut app, id, EditorMsg::Assets(AssetsMsg::DoubleClicked(pdf.clone())));
-    assert_eq!(effects, vec![Effect::OpenExternal(pdf.display().to_string())]);
+    assert_eq!(effects, vec![Effect::OpenExternalPath(pdf)]);
     let md = asset(&f, "notes.md");
     let effects = effects_of(&mut app, id, EditorMsg::Assets(AssetsMsg::DoubleClicked(md.clone())));
     assert_eq!(effects, vec![Effect::OpenPage(md)]);

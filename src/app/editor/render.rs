@@ -7,6 +7,27 @@ use crate::markdown::{BlockKind, Document, render};
 use iced::Task;
 use iced::widget::svg;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+
+/// Iced's SVG loader resolves external image references by default. Parse
+/// document SVGs with that resolver disabled before handing them to Iced.
+pub(super) fn document_svg(bytes: &[u8]) -> Result<svg::Handle, String> {
+    static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
+        let mut fonts = usvg::fontdb::Database::new();
+        fonts.load_system_fonts();
+        Arc::new(fonts)
+    });
+    let options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..usvg::ImageHrefResolver::default()
+        },
+        fontdb: FONTS.clone(),
+        ..usvg::Options::default()
+    };
+    let tree = usvg::Tree::from_data(bytes, &options).map_err(|e| e.to_string())?;
+    Ok(svg::Handle::from_memory(tree.to_string(&usvg::WriteOptions::default()).into_bytes()))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RenderKey {

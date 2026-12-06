@@ -30,6 +30,19 @@ pub(crate) fn write_page_to(mut file: impl std::io::Write, text: &str) -> std::i
     file.write_all(text.as_bytes())
 }
 
+pub(crate) fn stage_page(
+    path: &Path,
+    text: &str,
+    permissions: std::fs::Permissions,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let staged = tempfile::NamedTempFile::new_in(parent)?;
+    write_page_to(staged.as_file(), text)?;
+    staged.as_file().set_permissions(permissions)?;
+    staged.as_file().sync_all()?;
+    Ok(staged)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageText {
     /// With LF line endings.

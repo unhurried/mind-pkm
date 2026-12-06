@@ -150,13 +150,52 @@ fn decode(s: &str) -> String {
 
 /// Whether the link has a URI scheme (`file:`, `http:`, ...). A single letter
 /// followed by a colon is a Windows drive, not a scheme.
-fn scheme_of(link: &str) -> Option<&str> {
+pub(crate) fn scheme_of(link: &str) -> Option<&str> {
     let colon = link.find(':')?;
     let scheme = &link[..colon];
     let valid = scheme.len() > 1
         && scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
     valid.then_some(scheme)
+}
+
+/// Check Windows paths before an implicit or document-directed file access.
+/// Query the drive letter before contacting the file system, then inspect each
+/// component without following reparse points (which can redirect to a share).
+#[cfg(windows)]
+pub(crate) fn is_local_disk_path(path: &Path) -> bool {
+    use std::path::Prefix;
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows_sys::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE};
+
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else { return false };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else { return false };
+    if components.next() != Some(Component::RootDir) {
+        return false;
+    }
+    let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+    // The drive root is a NUL-terminated UTF-16 string.
+    if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM | DRIVE_RAMDISK) {
+        return false;
+    }
+    let mut current = PathBuf::from(prefix.as_os_str());
+    current.push(r"\");
+    for component in components {
+        let Component::Normal(name) = component else { return false };
+        current.push(name);
+        match current.symlink_metadata() {
+            Ok(metadata) if !is_link(&metadata) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_local_disk_path(_path: &Path) -> bool {
+    true
 }
 
 /// The file a link points at, or None for node links (`#ID_...`) and non-file

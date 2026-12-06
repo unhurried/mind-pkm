@@ -75,3 +75,10 @@ Toggle Checkmark SHALL add Freeplane's `button_ok` icon to each selected node th
 #### Scenario: Toggling twice
 - **WHEN** F7 is pressed twice on a node
 - **THEN** the node ends up without the checkmark
+
+### Requirement: Next Steps uses managed page paths
+Next Steps refresh SHALL read only page files under the document directory that do not traverse symbolic links or Windows reparse points below that directory.
+
+#### Scenario: ToDo item linked through a filesystem link
+- **WHEN** a ToDo item's linked page is a symbolic link under the document directory
+- **THEN** the refresh skips the linked page without reading its contents

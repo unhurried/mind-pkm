@@ -97,7 +97,10 @@ pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
     // Every page is read once, whether page nodes or ToDo items (or both) refer to it.
     let mut items_by_file: HashMap<String, Option<Vec<String>>> = HashMap::new();
     let mut items_of = |file: &Path| -> Option<Vec<String>> {
-        items_by_file.entry(paths::key(file)).or_insert_with(|| read_next_step_items(file)).clone()
+        items_by_file
+            .entry(paths::key(file))
+            .or_insert_with(|| read_next_step_items(&paths::resolve_inside(file, dir).ok()?))
+            .clone()
     };
 
     let mut update = Update { doc_dir: dir.clone(), ..Update::default() };
@@ -117,7 +120,7 @@ pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
     for (node, text, linked) in &snapshot.todo_items {
         let Some(linked) = linked else { continue };
         let Some(page) = page_name_of(linked) else { continue };
-        if !paths::same_file(linked, &page_file(dir, &page)) {
+        if !paths::same_file(linked, &page_file(dir, &page)) || paths::resolve_inside(linked, dir).is_err() {
             continue;
         }
         let stale = match items_of(linked) {
