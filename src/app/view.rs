@@ -410,7 +410,7 @@ impl App {
     fn menu_dropdown(&self, index: usize) -> Element<'_, MapMsg> {
         let builtin = self.editor_prefs.builtin;
         let checked = move |cmd| cmd == Command::ToggleBuiltinEditor && builtin;
-        ui::menu_dropdown(MENUS, index, MENU_STYLE, checked, MapMsg::Command, MapMsg::Menu)
+        ui::menu_dropdown(MENUS, index, MENU_STYLE, checked, |cmd| Some(MapMsg::Command(cmd)), MapMsg::Menu)
     }
 
     fn status_bar(&self) -> Element<'_, MapMsg> {

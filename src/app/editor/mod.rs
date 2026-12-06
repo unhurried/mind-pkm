@@ -666,7 +666,7 @@ impl Editor {
                 self.status.set(format!("{action} {}", crate::paths::file_name(&to)));
                 task
             }
-            EditorMsg::ExportTo(pdf, out) => self.export_to(pdf, out),
+            EditorMsg::ExportTo(pdf, out, selection) => self.export_to(pdf, out, selection),
             EditorMsg::OpenChosen(path) => {
                 effects.extend(path.map(Effect::OpenInEditor));
                 Task::none()

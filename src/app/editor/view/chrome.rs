@@ -110,7 +110,13 @@ impl Editor {
             EditorCommand::FullScreen => self.fullscreen,
             _ => false,
         };
-        ui::menu_dropdown(MENUS, index, p.menu(), checked, EditorMsg::Command, EditorMsg::Menu)
+        let command = |cmd| match cmd {
+            EditorCommand::ExportSelectionHtml | EditorCommand::ExportSelectionPdf if !self.can_export_selection() => {
+                None
+            }
+            _ => Some(EditorMsg::Command(cmd)),
+        };
+        ui::menu_dropdown(MENUS, index, p.menu(), checked, command, EditorMsg::Menu)
     }
 
     pub(super) fn find_bar<'a>(&'a self, bar: &'a FindBar, p: Palette) -> Element<'a, EditorMsg> {

@@ -122,6 +122,8 @@ impl Editor {
             | C::OpenAssetsDirectory
             | C::ExportHtml
             | C::ExportPdf
+            | C::ExportSelectionHtml
+            | C::ExportSelectionPdf
             | C::Close
             | C::Undo
             | C::Redo

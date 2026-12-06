@@ -9,6 +9,7 @@ use super::view::HitInfo;
 use super::{AssetsMsg, Bind, EditorCommand, EditorPrefs, FindMsg, LiveMsg, TableMsg};
 use crate::app::scroll_watch::Visible;
 use crate::markdown::edit::Sel;
+use crate::markdown::export::SelectionSnapshot;
 use iced::keyboard;
 use iced::widget::text_editor::Action;
 use iced::{Point, Size};
@@ -104,7 +105,7 @@ pub enum EditorMsg {
         hit: Option<VerticalHit>,
     },
     /// Where to export to (as PDF when `true`), as chosen in the save dialog.
-    ExportTo(bool, Option<PathBuf>),
+    ExportTo(bool, Option<PathBuf>, Option<Arc<SelectionSnapshot>>),
     /// The file dialog of File → Open... closed: the chosen file, unless it was cancelled.
     OpenChosen(Option<PathBuf>),
     /// The file exported, or why not.

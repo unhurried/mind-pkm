@@ -14,6 +14,8 @@ pub enum EditorCommand {
     OpenAssetsDirectory,
     ExportHtml,
     ExportPdf,
+    ExportSelectionHtml,
+    ExportSelectionPdf,
     Close,
     // Edit
     Undo,
@@ -95,6 +97,8 @@ pub const MENUS: &[Menu<EditorCommand>] = &[
             ("Open Assets Directory", "", C::OpenAssetsDirectory),
             ("Export HTML...", "", C::ExportHtml),
             ("Export PDF...", "", C::ExportPdf),
+            ("Export Selection as HTML...", "", C::ExportSelectionHtml),
+            ("Export Selection as PDF...", "", C::ExportSelectionPdf),
             ("Close", "Ctrl+W", C::Close),
         ],
     ),

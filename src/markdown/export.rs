@@ -3,13 +3,22 @@
 
 use super::Document;
 use super::html::{self, HtmlOptions};
-use super::{images, render};
+use super::{images, render, selection};
 use crate::paths;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const NO_BROWSER: &str = "PDF export needs Microsoft Edge or Google Chrome.";
+
+pub use super::selection::Selection;
+
+#[derive(Debug)]
+pub struct SelectionSnapshot {
+    pub page: PathBuf,
+    pub text: String,
+    pub selection: Selection,
+}
 
 /// The color math is drawn in (the style sheet's text color).
 const MATH_COLOR: (u8, u8, u8) = (0x1f, 0x23, 0x28);
@@ -21,12 +30,13 @@ const PDF_TIMEOUT: Duration = Duration::from_secs(90);
 /// as SVG, local images relative to `base_dir` (where the document will be),
 /// as absolute `file:` URIs without one.
 pub fn html_document(page: &Path, text: &str, base_dir: Option<&Path>, css: &str) -> String {
-    document_with_resources(page, text, base_dir, css, html::Resources::Html)
+    document_with_resources(page, text, None, base_dir, css, html::Resources::Html)
 }
 
 fn document_with_resources(
     page: &Path,
     text: &str,
+    selection: Option<&Selection>,
     base_dir: Option<&Path>,
     css: &str,
     resources: html::Resources,
@@ -38,14 +48,28 @@ fn document_with_resources(
         Some(file) => paths::path_to_link(&file, base_dir),
         None => src.to_string(),
     };
-    let body = html::body(&doc, &HtmlOptions { math: &math, mermaid: &mermaid, image_src: &image_src });
+    let opts = HtmlOptions { math: &math, mermaid: &mermaid, image_src: &image_src };
+    let body = match selection {
+        Some(excerpt) => selection::body(&doc, excerpt, &opts),
+        None => html::body(&doc, &opts),
+    };
     let title = paths::file_stem(page);
     html::page_with_resources(&title, &body, css, resources)
 }
 
 /// Writes the page as HTML to `out`.
 pub fn export_html(page: &Path, text: &str, out: &Path, css: &str) -> Result<(), String> {
-    let html = html_document(page, text, out.parent(), css);
+    write_html(page, text, None, out, css)
+}
+
+pub(crate) fn write_html(
+    page: &Path,
+    text: &str,
+    selection: Option<&Selection>,
+    out: &Path,
+    css: &str,
+) -> Result<(), String> {
+    let html = document_with_resources(page, text, selection, out.parent(), css, html::Resources::Html);
     std::fs::write(out, html).map_err(|e| format!("failed to write {}: {e}", out.display()))
 }
 
@@ -102,11 +126,22 @@ fn running_as_root() -> bool {
 
 /// Prints the page as a PDF to `out` with `browser`, without a window.
 pub fn export_pdf(browser: &Path, page: &Path, text: &str, out: &Path, css: &str) -> Result<(), String> {
+    write_pdf(browser, page, text, None, out, css)
+}
+
+pub(crate) fn write_pdf(
+    browser: &Path,
+    page: &Path,
+    text: &str,
+    selection: Option<&Selection>,
+    out: &Path,
+    css: &str,
+) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Display| format!("failed to write {}: {e}", out.display());
     let work = tempfile::tempdir().map_err(|e| fail(&e))?;
     let html_file = work.path().join("page.html");
     // Images as absolute URIs: the document is printed from a temporary folder.
-    std::fs::write(&html_file, document_with_resources(page, text, None, css, html::Resources::Pdf))
+    std::fs::write(&html_file, document_with_resources(page, text, selection, None, css, html::Resources::Pdf))
         .map_err(|e| fail(&e))?;
     let started = std::time::SystemTime::now();
     let mut command = Command::new(browser);
@@ -163,6 +198,28 @@ mod tests {
     }
 
     #[test]
+    fn selection_exports_use_the_source_page_for_resources_and_keep_the_format_policies() {
+        let text = "# Outside\n\n![map][map]\n\n```rust\nlet selected = 1;\n```\n\n[map]: Test.assets/map.png\n";
+        let doc = Document::parse(text);
+        let selection = Selection::Blocks(doc.blocks[1].range.start..doc.blocks[2].range.end);
+        let page = Path::new("/d/pages/Test.md");
+        let html =
+            document_with_resources(page, text, Some(&selection), Some(Path::new("/d")), "", html::Resources::Html);
+        assert!(html.contains("src=\"pages/Test.assets/map.png\""), "{html}");
+        assert!(html.contains("class=\"language-rust\">let selected = 1;"), "{html}");
+        assert!(!html.contains("Outside"), "{html}");
+
+        let pdf = document_with_resources(page, text, Some(&selection), None, "", html::Resources::Pdf);
+        assert!(pdf.contains("src=\"file:/d/pages/Test.assets/map.png\""), "{pdf}");
+        assert!(pdf.contains("img-src file: data:;"), "{pdf}");
+        assert!(!pdf.contains("Outside"), "{pdf}");
+
+        let code = Selection::Code("a < b\n".into());
+        let html = document_with_resources(page, text, Some(&code), None, "", html::Resources::Html);
+        assert!(html.contains("<pre><code>a &lt; b\n</code></pre>"), "{html}");
+    }
+
+    #[test]
     fn exported_code_is_set_in_biz_udgothic_first() {
         let html =
             html_document(Path::new("/d/Code.md"), "```\n日本 ab\n```\n", None, crate::markdown::html::DEFAULT_CSS);
@@ -202,7 +259,7 @@ mod tests {
     fn html_and_pdf_share_sanitization_but_pdf_resources_stay_local() {
         let text = "# safe\n\n<script>SEC02_EXECUTED</script>\n\n<img src=x onerror=SEC02_EXECUTED>\n\n[link](javascript:alert%281%29)\n\n![remote](https://example.com/image.png)";
         for resources in [html::Resources::Html, html::Resources::Pdf] {
-            let out = document_with_resources(Path::new("/d/Test.md"), text, None, "body {}", resources);
+            let out = document_with_resources(Path::new("/d/Test.md"), text, None, None, "body {}", resources);
             assert!(out.contains("<h1"), "{out}");
             assert!(!out.contains("SEC02_EXECUTED"), "{out}");
             assert!(!out.contains("javascript:"), "{out}");

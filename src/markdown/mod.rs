@@ -19,6 +19,7 @@ pub mod page;
 pub mod parse;
 pub mod paste;
 pub mod render;
+mod selection;
 pub mod table;
 
 pub use parse::{Block, BlockKind, Document, HeadingInfo, ListItem};

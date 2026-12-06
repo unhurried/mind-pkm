@@ -2,15 +2,18 @@
 //! the file dialogs and the export some of them start.
 
 use super::keys::EditorCommand;
+use super::page::Mode;
 use super::{Editor, EditorDialog, EditorMsg, EditorPrefs, Effect};
 use crate::app::file::file_name;
 use crate::app::ui::zoom_step;
 use crate::app::{blocking, settings};
 use crate::markdown::edit::{self, Sel};
+use crate::markdown::export::{Selection, SelectionSnapshot};
 use crate::markdown::format::{self, InlineStyle};
 use crate::markdown::{export, html, images};
 use iced::{Task, window};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The zoom levels Zoom In and Zoom Out step through.
 const ZOOM_STEPS: &[f32] = &[0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
@@ -40,13 +43,19 @@ impl Editor {
                 }
                 Task::none()
             }
-            C::ExportHtml => self.ask_export_file(false),
-            C::ExportPdf => {
-                if export::find_browser().is_none() {
+            C::ExportHtml | C::ExportPdf | C::ExportSelectionHtml | C::ExportSelectionPdf => {
+                let pdf = matches!(cmd, C::ExportPdf | C::ExportSelectionPdf);
+                let selection = if matches!(cmd, C::ExportSelectionHtml | C::ExportSelectionPdf) {
+                    let Some(snapshot) = self.capture_export_selection() else { return Task::none() };
+                    Some(Arc::new(snapshot))
+                } else {
+                    None
+                };
+                if pdf && export::find_browser().is_none() {
                     self.dialogs.push_back(EditorDialog::Message(export::NO_BROWSER.to_string()));
                     return Task::none();
                 }
-                self.ask_export_file(true)
+                self.ask_export_file(pdf, selection)
             }
             C::Close => self.close_requested(effects),
             C::Undo | C::Redo => {
@@ -219,37 +228,78 @@ impl Editor {
         )
     }
 
-    /// The save dialog for an export: the page's name with `.html` / `.pdf`, next to it.
-    fn ask_export_file(&self, pdf: bool) -> Task<EditorMsg> {
+    pub(super) fn can_export_selection(&self) -> bool {
+        self.source.is_none()
+            && (self.page.selected_blocks().is_some()
+                || self.page.active().and_then(|a| a.table()).is_some_and(|t| t.range.is_some())
+                || !self.page.sel().is_empty())
+    }
+
+    fn capture_export_selection(&self) -> Option<SelectionSnapshot> {
+        if !self.can_export_selection() {
+            return None;
+        }
+        let selection = if let Some(range) = self.page.blocks_range() {
+            Selection::Blocks(range)
+        } else {
+            match self.page.active().map(|a| (a.region.start, &a.mode)) {
+                Some((table, Mode::Table(state, _))) => match state.range {
+                    Some(range) => Selection::Cells { table, range },
+                    None => Selection::CellText { table, cell: state.cell, range: state.cell_sel.range() },
+                },
+                Some((_, Mode::Code(_, content))) => Selection::Code(content.selection()?),
+                _ => Selection::Text(self.page.sel().range()),
+            }
+        };
+        Some(SelectionSnapshot { page: self.page.path().to_path_buf(), text: self.page.text().to_string(), selection })
+    }
+
+    /// Opens the export save dialog, with the current selection already captured.
+    fn ask_export_file(&self, pdf: bool, selection: Option<Arc<SelectionSnapshot>>) -> Task<EditorMsg> {
         let (ext, filter) = if pdf { ("pdf", "PDF") } else { ("html", "HTML") };
-        let stem = crate::paths::file_stem(self.page.path());
-        let dir = self.page.path().parent().map(Path::to_path_buf);
+        let page = selection.as_ref().map_or(self.page.path(), |snapshot| snapshot.page.as_path());
+        let stem = crate::paths::file_stem(page);
+        let suffix = if selection.is_some() { "-selection" } else { "" };
+        let dir = page.parent().map(Path::to_path_buf);
         Task::perform(
             async move {
-                let mut dialog =
-                    rfd::AsyncFileDialog::new().add_filter(filter, &[ext]).set_file_name(format!("{stem}.{ext}"));
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .add_filter(filter, &[ext])
+                    .set_file_name(format!("{stem}{suffix}.{ext}"));
                 if let Some(dir) = dir {
                     dialog = dialog.set_directory(dir);
                 }
                 dialog.save_file().await.map(|f| f.path().to_path_buf())
             },
-            move |out| EditorMsg::ExportTo(pdf, out),
+            move |out| EditorMsg::ExportTo(pdf, out, selection.clone()),
         )
     }
 
     /// Exports the page in the background.
-    pub(super) fn export_to(&mut self, pdf: bool, out: Option<PathBuf>) -> Task<EditorMsg> {
+    pub(super) fn export_to(
+        &mut self,
+        pdf: bool,
+        out: Option<PathBuf>,
+        selection: Option<Arc<SelectionSnapshot>>,
+    ) -> Task<EditorMsg> {
         let Some(out) = out else { return Task::none() };
-        let (page, text) = (self.page.path().to_path_buf(), self.page.text().to_string());
+        let whole_page = selection.is_none().then(|| (self.page.path().to_path_buf(), self.page.text().to_string()));
         self.status.set(format!("exporting {}", file_name(&out)));
         Task::perform(
             blocking(move || {
                 let css = settings::export_css().unwrap_or_else(|| html::DEFAULT_CSS.to_string());
+                let (page, text, excerpt) = match &selection {
+                    Some(s) => (s.page.as_path(), s.text.as_str(), Some(&s.selection)),
+                    None => {
+                        let (page, text) = whole_page.as_ref().expect("whole page export");
+                        (page.as_path(), text.as_str(), None)
+                    }
+                };
                 if pdf {
                     let browser = export::find_browser().ok_or_else(|| export::NO_BROWSER.to_string())?;
-                    export::export_pdf(&browser, &page, &text, &out, &css)?;
+                    export::write_pdf(&browser, page, text, excerpt, &out, &css)?;
                 } else {
-                    export::export_html(&page, &text, &out, &css)?;
+                    export::write_html(page, text, excerpt, &out, &css)?;
                 }
                 Ok(out)
             }),

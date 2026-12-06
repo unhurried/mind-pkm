@@ -108,7 +108,7 @@ pub fn menu_dropdown<'a, C: Copy, M: Clone + 'a>(
     index: usize,
     style: MenuStyle,
     checked: impl Fn(C) -> bool,
-    on_command: impl Fn(C) -> M,
+    on_command: impl Fn(C) -> Option<M>,
     on_menu: impl Fn(Option<usize>) -> M,
 ) -> Element<'a, M> {
     let (_, items) = menus[index];
@@ -130,12 +130,13 @@ fn menu_item<'a, M: Clone + 'a>(
     shortcut: &'a str,
     checked: bool,
     style: MenuStyle,
-    on_press: M,
+    on_press: Option<M>,
 ) -> Element<'a, M> {
+    let item_text = if on_press.is_some() { style.item_text } else { style.shortcut };
     button(
         row![
-            text(if checked { "✓" } else { "" }).size(MENU_FONT_SIZE).width(style.mark_width).color(style.item_text),
-            text(label).size(MENU_FONT_SIZE).width(Fill).color(style.item_text),
+            text(if checked { "✓" } else { "" }).size(MENU_FONT_SIZE).width(style.mark_width).color(item_text),
+            text(label).size(MENU_FONT_SIZE).width(Fill).color(item_text),
             text(shortcut).size(11).color(style.shortcut)
         ]
         .align_y(Alignment::Center),
@@ -144,13 +145,13 @@ fn menu_item<'a, M: Clone + 'a>(
     .padding(style.item_padding)
     .style(move |theme: &Theme, status| {
         let mut s = button::text(theme, status);
-        s.text_color = style.item_text;
+        s.text_color = item_text;
         if matches!(status, button::Status::Hovered) {
             s.background = Some(Background::Color(style.item_hover));
         }
         s
     })
-    .on_press(on_press)
+    .on_press_maybe(on_press)
     .into()
 }
 
@@ -236,7 +237,7 @@ pub fn context_menu<'a, C: Copy, M: Clone + 'a>(
     let mut list = Column::new().spacing(0).width(style.width);
     for entry in entries {
         list = list.push(match *entry {
-            Some((label, shortcut, item)) => menu_item(label, shortcut, false, style, on_item(item)),
+            Some((label, shortcut, item)) => menu_item(label, shortcut, false, style, Some(on_item(item))),
             None => {
                 container(container(space()).width(Fill).height(1).style(move |_| container::background(style.border)))
                     .padding([(SEPARATOR_HEIGHT - 1.0) / 2.0, style.item_padding[1]])

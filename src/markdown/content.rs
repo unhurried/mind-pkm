@@ -295,7 +295,7 @@ fn nodes_inline_only(doc: &Document, events: &Events) -> Vec<Inline> {
     inlines(doc, events)
 }
 
-fn is_block_tag(tag: &Tag) -> bool {
+pub(super) fn is_block_tag(tag: &Tag) -> bool {
     matches!(
         tag,
         Tag::Paragraph

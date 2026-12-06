@@ -78,7 +78,7 @@ impl HtmlOptions<'_> {
     }
 }
 
-fn escape(s: &str) -> String {
+pub(super) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -95,10 +95,17 @@ fn escape(s: &str) -> String {
 /// The sanitized, passive HTML of a page's blocks (also safe without a CSP,
 /// as when copied to the clipboard).
 pub fn body(doc: &Document, opts: &HtmlOptions) -> String {
+    body_events(doc, &doc.events, None, opts)
+}
+
+pub(super) fn body_events(
+    doc: &Document,
+    all: &Events,
+    selection: Option<&Range<usize>>,
+    opts: &HtmlOptions,
+) -> String {
     let mut events: Vec<Event<'static>> = Vec::new();
-    let mut toc_done = false;
     let mut i = 0;
-    let all = &doc.events;
     while i < all.len() {
         let (event, range) = &all[i];
         match event {
@@ -107,8 +114,7 @@ pub fn body(doc: &Document, opts: &HtmlOptions) -> String {
                 continue;
             }
             Event::Start(Tag::Paragraph) if is_toc(doc, range) => {
-                events.push(Event::Html(toc_html(doc).into()));
-                toc_done = true;
+                events.push(Event::Html(toc_html(doc, selection).into()));
                 i = matching_end(all, i) + 1;
                 continue;
             }
@@ -131,6 +137,15 @@ pub fn body(doc: &Document, opts: &HtmlOptions) -> String {
                 i = end + 1;
                 continue;
             }
+            Event::Start(Tag::Item) if selection.is_some() => {
+                let end = matching_end(all, i);
+                events.push(event.clone());
+                // A tight item has inline content before its first block.
+                let split = i + 1 + tight_item_prefix(&all[i + 1..end]);
+                inline_events(&all[i + 1..split], opts, &mut events);
+                i = split;
+                continue;
+            }
             Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::TableCell | Tag::Item) => {
                 // Inline content: highlight is paired within it.
                 let end = matching_end(all, i);
@@ -145,10 +160,31 @@ pub fn body(doc: &Document, opts: &HtmlOptions) -> String {
         events.push(map_event(event.clone(), opts));
         i += 1;
     }
-    let _ = toc_done;
     let mut out = String::new();
     pulldown_cmark::html::push_html(&mut out, events.into_iter());
-    SANITIZER.clean(&out).to_string()
+    sanitize(&out)
+}
+
+pub(super) fn tight_item_prefix(events: &Events) -> usize {
+    events
+        .iter()
+        .position(|(e, _)| {
+            matches!(e, Event::Rule | Event::Html(_))
+                || matches!(e, Event::Start(tag) if super::content::is_block_tag(tag))
+        })
+        .unwrap_or(events.len())
+}
+
+pub(super) fn sanitize(html: &str) -> String {
+    SANITIZER.clean(html).to_string()
+}
+
+pub(super) fn inline_markup(events: &Events, opts: &HtmlOptions) -> String {
+    let mut rendered = Vec::new();
+    inline_events(events, opts, &mut rendered);
+    let mut out = String::new();
+    pulldown_cmark::html::push_html(&mut out, rendered.into_iter());
+    out
 }
 
 /// A whole HTML document.
@@ -184,9 +220,14 @@ fn is_toc(doc: &Document, range: &Range<usize>) -> bool {
     doc.blocks.iter().any(|b| b.kind == BlockKind::Toc && b.range.start <= range.start && range.start <= b.range.end)
 }
 
-fn toc_html(doc: &Document) -> String {
+fn toc_html(doc: &Document, selection: Option<&Range<usize>>) -> String {
     let mut out = String::from("<nav class=\"toc\"><ul>\n");
-    for h in &doc.headings {
+    for h in doc.headings.iter().filter(|h| {
+        selection.is_none_or(|r| {
+            let heading = &doc.blocks[h.block].range;
+            r.start < heading.end && heading.start < r.end
+        })
+    }) {
         out.push_str(&format!(
             "<li class=\"toc-h{}\"><a href=\"#{}\">{}</a></li>\n",
             h.level,
@@ -254,21 +295,8 @@ fn inline_events(inner: &Events, opts: &HtmlOptions, out: &mut Vec<Event<'static
                 text_events(&text[pos..], in_link > 0, out);
             }
             Event::SoftBreak => out.push(Event::HardBreak),
-            Event::InlineMath(tex) => match (opts.math)(&tex, false) {
-                Some(svg) => {
-                    out.push(Event::InlineHtml(format!("<span class=\"math\">{}</span>", svg_image(&svg, &tex)).into()))
-                }
-                None => {
-                    out.push(Event::InlineHtml(format!("<span class=\"math\">\\({}\\)</span>", escape(&tex)).into()))
-                }
-            },
-            Event::DisplayMath(tex) => match (opts.math)(tex.trim(), true) {
-                Some(svg) => out.push(Event::InlineHtml(
-                    format!("<div class=\"math\">{}</div>", svg_image(&svg, tex.trim())).into(),
-                )),
-                None => out
-                    .push(Event::InlineHtml(format!("<div class=\"math\">\\[{}\\]</div>", escape(tex.trim())).into())),
-            },
+            Event::InlineMath(tex) => out.push(Event::InlineHtml(math_markup(&tex, false, opts).into())),
+            Event::DisplayMath(tex) => out.push(Event::InlineHtml(math_markup(tex.trim(), true, opts).into())),
             e => out.push(map_event(e, opts)),
         }
         i += 1;
@@ -276,6 +304,15 @@ fn inline_events(inner: &Events, opts: &HtmlOptions, out: &mut Vec<Event<'static
     if in_mark {
         out.push(Event::InlineHtml("</mark>".into()));
     }
+}
+
+pub(super) fn math_markup(tex: &str, display: bool, opts: &HtmlOptions) -> String {
+    let body = match (opts.math)(tex, display) {
+        Some(svg) => svg_image(&svg, tex),
+        None if display => format!("\\[{}\\]", escape(tex)),
+        None => format!("\\({}\\)", escape(tex)),
+    };
+    if display { format!("<div class=\"math\">{body}</div>") } else { format!("<span class=\"math\">{body}</span>") }
 }
 
 /// Text with emoji shortcodes, intraword sub/superscript and (outside links) bare URLs.
