@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('release', Path(__file__).with_name('release.py'))
@@ -17,7 +18,8 @@ class ReleaseStateTest(unittest.TestCase):
         self.source = Path(self.temp.name)
         (self.source / 'Cargo.toml').write_text('[package]\nname = "mind-pkm"\nversion = "1.2.3"\n')
         self.patches = [patch.object(release, 'SOURCE', self.source),
-                        patch.object(release, 'run', return_value='a' * 40),
+                        patch.object(release, 'run', side_effect=lambda *args, **kwargs:
+                                     '' if 'ls-tree' in args else 'a' * 40),
                         patch.dict(os.environ, {'RECOVERY': 'false'})]
         for p in self.patches:
             p.start()
@@ -67,6 +69,25 @@ class ReleaseStateTest(unittest.TestCase):
         command.assert_any_call('gh', 'release', 'edit', 'v1.2.3',
                                 '--draft=false', '--latest=false')
         self.assertEqual(command.call_count, 2)
+
+    def test_package_contains_executable_and_notices(self):
+        (self.source / 'target/release').mkdir(parents=True)
+        (self.source / 'licenses/embedded').mkdir(parents=True)
+        (self.source / 'target/release/mind-pkm.exe').write_bytes(b'executable')
+        (self.source / 'LICENSE').write_text('Mind PKM license')
+        (self.source / 'licenses/third-party.html').write_text('third party')
+        (self.source / 'licenses/embedded/data.txt').write_text('embedded notice')
+        release.package_release()
+        with zipfile.ZipFile(self.source / 'target/release' / release.PACKAGE) as archive:
+            self.assertEqual(set(archive.namelist()), {
+                'mind-pkm.exe', 'LICENSE', 'licenses/third-party.html', 'licenses/embedded/data.txt'})
+            self.assertEqual(archive.read('licenses/embedded/data.txt'), b'embedded notice')
+
+    def test_new_release_requires_zip_but_old_tag_keeps_legacy_assets(self):
+        (self.source / 'licenses').mkdir()
+        (self.source / 'licenses/third-party.html').write_text('notices')
+        self.assertEqual(set(release.release_assets()), {release.PACKAGE, 'codesign.cer'})
+        self.assertEqual(set(release.release_assets('old', 'new')), set(release.ASSETS))
 
 
 

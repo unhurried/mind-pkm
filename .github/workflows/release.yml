@@ -83,11 +83,17 @@ jobs:
           $sig = Get-AuthenticodeSignature target/release/mind-pkm.exe
           if (-not $sig.SignerCertificate) { throw 'the exe has no signature' }
           Write-Output "Signed by $($sig.SignerCertificate.Subject) ($($sig.SignerCertificate.Thumbprint))"
+      - name: Package release and licenses
+        if: steps.release.outputs.needed == 'true'
+        shell: bash
+        run: python workflow/.github/scripts/release.py package
       - uses: actions/upload-artifact@v7
         if: steps.release.outputs.needed == 'true'
         with:
           name: mind-pkm-windows-x64
-          path: source/target/release/mind-pkm.exe
+          path: |
+            source/target/release/mind-pkm-windows-x64.zip
+            source/target/release/mind-pkm.exe
           retention-days: 3
           if-no-files-found: error
       - name: Publish or recover release

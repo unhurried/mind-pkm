@@ -7,6 +7,10 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Check license review fingerprint
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: if [ -f tools/check_licenses.py ]; then python tools/check_licenses.py; fi
     - name: Test release state handling
       shell: bash
       run: python "$GITHUB_ACTION_PATH/../../scripts/test_release.py"

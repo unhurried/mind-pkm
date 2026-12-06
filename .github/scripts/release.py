@@ -9,12 +9,40 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 SOURCE = Path('source')
 ASSETS = {
     'mind-pkm.exe': SOURCE / 'target/release/mind-pkm.exe',
     'codesign.cer': SOURCE / 'assets/codesign.cer',
 }
+PACKAGE = 'mind-pkm-windows-x64.zip'
+
+
+def release_assets(tagged=None, commit=None):
+    # Existing tags keep their original asset set, including when prepare is
+    # processing a newer checkout. Recovery may check out an older commit.
+    if tagged and tagged != commit:
+        has_notices = bool(run('git', 'ls-tree', tagged, '--', 'licenses/third-party.html', cwd=SOURCE))
+    else:
+        has_notices = (SOURCE / 'licenses/third-party.html').is_file()
+    if not has_notices:
+        return ASSETS
+    return {PACKAGE: SOURCE / 'target/release' / PACKAGE,
+            'codesign.cer': SOURCE / 'assets/codesign.cer'}
+
+
+def package_release():
+    notices = SOURCE / 'licenses'
+    if not (notices / 'third-party.html').is_file():
+        return  # Historical releases were distributed as a standalone exe.
+    run(sys.executable, 'tools/check_licenses.py', cwd=SOURCE)
+    with zipfile.ZipFile(SOURCE / 'target/release' / PACKAGE, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.write(SOURCE / 'target/release/mind-pkm.exe', 'mind-pkm.exe')
+        archive.write(SOURCE / 'LICENSE', 'LICENSE')
+        for path in sorted(notices.rglob('*')):
+            if path.is_file():
+                archive.write(path, path.relative_to(SOURCE))
 VERSION = re.compile(r'(?m)^(\[package\]\nname = "mind-pkm"\nversion = )"([0-9]+\.[0-9]+\.[0-9]+)"$')
 LOCK_VERSION = re.compile(r'(?m)^(\[\[package\]\]\nname = "mind-pkm"\nversion = )"([0-9]+\.[0-9]+\.[0-9]+)"$')
 CONVENTIONAL = re.compile(r'^([a-z][a-z0-9-]*)(?:\([^\n)]+\))?(!)?: \S')
@@ -83,7 +111,7 @@ def state(*, resume=False):
     tagged = tag_commit(tag)
     release, assets = release_info(tag)
     recovery = os.environ.get('RECOVERY') == 'true'
-    complete = release is not None and not release['draft'] and set(ASSETS) <= assets
+    complete = release is not None and not release['draft'] and set(release_assets(tagged, commit)) <= assets
     if tagged is None and release is not None:
         raise RuntimeError(f'{tag} has a release but no tag')
     if tagged and tagged != commit and (recovery or (not complete and not resume)):
@@ -180,7 +208,7 @@ def publish_release(tag, commit, tagged, release, assets):
             '-f', f'ref=refs/tags/{tag}', '-f', f'sha={commit}')
     if release is None:
         run('gh', 'release', 'create', tag, '--verify-tag', '--draft', '--generate-notes')
-    missing = [str(path) for name, path in ASSETS.items() if name not in assets]
+    missing = [str(path) for name, path in release_assets(tagged, commit).items() if name not in assets]
     if missing:
         # Do not use --clobber: retries must never replace an existing asset.
         run('gh', 'release', 'upload', tag, *missing)
@@ -192,6 +220,9 @@ def publish_release(tag, commit, tagged, release, assets):
 
 
 def main():
+    if sys.argv[1] == 'package':
+        package_release()
+        return
     if sys.argv[1] == 'prepare':
         prepare()
         return
