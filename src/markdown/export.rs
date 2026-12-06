@@ -202,15 +202,20 @@ mod tests {
         let text = "# Outside\n\n![map][map]\n\n```rust\nlet selected = 1;\n```\n\n[map]: Test.assets/map.png\n";
         let doc = Document::parse(text);
         let selection = Selection::Blocks(doc.blocks[1].range.start..doc.blocks[2].range.end);
-        let page = Path::new("/d/pages/Test.md");
+        let (root, page, pdf_image) = if cfg!(windows) {
+            ("C:/d", "C:/d/pages/Test.md", "file:/C:/d/pages/Test.assets/map.png")
+        } else {
+            ("/d", "/d/pages/Test.md", "file:/d/pages/Test.assets/map.png")
+        };
+        let page = Path::new(page);
         let html =
-            document_with_resources(page, text, Some(&selection), Some(Path::new("/d")), "", html::Resources::Html);
+            document_with_resources(page, text, Some(&selection), Some(Path::new(root)), "", html::Resources::Html);
         assert!(html.contains("src=\"pages/Test.assets/map.png\""), "{html}");
         assert!(html.contains("class=\"language-rust\">let selected = 1;"), "{html}");
         assert!(!html.contains("Outside"), "{html}");
 
         let pdf = document_with_resources(page, text, Some(&selection), None, "", html::Resources::Pdf);
-        assert!(pdf.contains("src=\"file:/d/pages/Test.assets/map.png\""), "{pdf}");
+        assert!(pdf.contains(&format!("src=\"{pdf_image}\"")), "{pdf}");
         assert!(pdf.contains("img-src file: data:;"), "{pdf}");
         assert!(!pdf.contains("Outside"), "{pdf}");
 
