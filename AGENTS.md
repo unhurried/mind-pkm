@@ -1,6 +1,8 @@
 # Development guidelines
 
-For changes to the map or page editor, follow the [compatibility and editing conventions](CLAUDE.md#conventions-not-discoverable-from-the-code-alone) and [file-operation guardrails](CLAUDE.md#guardrails-never). In particular, preserve Freeplane XML round trips, the document directory layout, and a page's BOM, line endings and unedited text.
+For changes to the map, page editor or document file operations, follow the [editing and compatibility guide](docs/editing-and-compatibility.md). Preserve Freeplane XML round trips, the document directory layout, and a page's BOM, line endings and unedited text. Keep document management operations strictly inside the document directory.
+
+See the [README's development section](README.md#development) for build commands, the source layout and environment setup.
 
 ## Commit and pull request messages
 
@@ -11,15 +13,19 @@ Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for e
 - `docs`, `test`, `ci`, `build`, `refactor`, `perf`, or `chore` when that type best describes the change.
 - Mark breaking changes with `!` in the subject and explain the impact and any migration steps in a `BREAKING CHANGE: ...` footer. Example `feat(storage)!: change the workspace file format`.
 
-Use the same format for PR titles. When squash-merging, check that the final commit subject carries the appropriate type and that the final message preserves any breaking-change information. Before committing or merging, verify that the message describes the changes being included.
+Use the same format for PR titles and write PR titles and descriptions in English. When squash-merging, check that the final commit subject carries the appropriate type and that the final message preserves any breaking-change information. Before committing or merging, verify that the message describes the changes being included.
 
 The Release workflow publishes automatically after a push to `main` when the commits since the last release include a breaking change (major), `feat` (minor), or `fix` (patch). The highest applicable bump wins. The workflow updates `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` in a release commit. Change these versions manually only when explicitly requested.
 
 ## Verification
 
-The [CI checks](.github/actions/check/action.yml) run `openspec validate --all --strict`, `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`. For release workflow changes, also run `python .github/scripts/test_release.py`. The [cloud development guide](tools/cloud/README.md#codex) covers environment activation and launching the GUI on the shared display.
+Run the relevant checks using the commands and flags in the [CI check definition](.github/actions/check/action.yml). For release workflow changes, also run `python .github/scripts/test_release.py`. Fix the cause of any failed check and keep the existing test, lint and OpenSpec validation coverage. When updating the pinned Rust toolchain, address new lints in the same change.
 
-When verifying application behavior or confirming a fix, use the shared desktop to run and interact with the actual application, and check the relevant behavior and visible result. Use a disposable document when appropriate. Run automated tests as well when relevant. If the shared desktop is unavailable, report what prevented the check and what was verified instead.
+When verifying application behavior or confirming a fix, use the shared desktop to run and interact with the actual application, and check the relevant behavior and visible result. Use a disposable document when appropriate. Run automated tests as well when relevant. If the shared desktop is unavailable, report what prevented the check and what was verified instead. The [cloud development guide](tools/cloud/README.md#codex) covers environment activation and launching the GUI on the shared display.
+
+## Specifications (OpenSpec)
+
+Before implementing a behavior change, create or review its proposal, specification delta, design and tasks in `openspec/changes/`. Use `openspec/specs/<capability>/spec.md` for the current behavior. Write requirements and scenarios in terms of observable behavior. Pure refactors and tooling changes need no specification change. The [README's specifications section](README.md#specifications) covers setup and commands.
 
 ## Completing tasks with file changes
 

@@ -212,9 +212,11 @@ These checks inspect paths again before use. They do not provide a filesystem sa
 ### Requirements
 
 - Rust, the version in `rust-toolchain.toml` (edition 2024) - see [rustup.rs](https://rustup.rs/); `mise install` installs it too
-- Building downloads the IPADIC dictionary once, into `.cache/lindera/` (it is embedded into the binary).
+- The first build downloads the IPADIC dictionary into `.cache/lindera/` and embeds it into the binary. Builds share the cache across profiles, targets and toolchains. `cargo clean` leaves the dictionary cache in place.
 
 ### Build and Test
+
+These commands are for local development. To reproduce CI locally, use the commands and flags in the [CI check definition](.github/actions/check/action.yml).
 
 ```bash
 cargo test                       # all tests
@@ -222,6 +224,8 @@ cargo clippy --all-targets       # lints
 cargo fmt --check                # formatting
 cargo build --release            # target/release/mind-pkm(.exe)
 ```
+
+To run tests for a single module, pass its name as a filter, for example `cargo test search::`.
 
 The application is developed for Windows but builds and runs on Linux too, which is handy for development; `cargo build --release --target x86_64-pc-windows-gnu` cross-compiles the Windows exe from Linux (with the MinGW toolchain installed).
 
@@ -252,6 +256,8 @@ cargo test --locked --no-run          # also downloads the IPADIC dictionary
 Then switch back to the allowlist: building, testing and `openspec validate` need no network until the dependencies change (`Cargo.lock`, the OpenSpec CLI in `mise.toml`); a new toolchain in `rust-toolchain.toml` only needs `mise install`. To look at the UI, run the app under Xvfb and drive it with `xdotool` (that repository's README, GUI apps).
 
 ### Source Layout
+
+See the [editing and compatibility guide](docs/editing-and-compatibility.md) for implementation details and conventions to preserve when making changes.
 
 - `src/xml.rs`, `src/mindmap.rs` - reading/writing `.mm` files without losing anything
 - `src/error_log.rs` - the error log next to the exe (panics, failure to start, failed index updates)
