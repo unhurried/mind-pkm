@@ -1024,16 +1024,12 @@ impl Page {
 
     /// Applies an action of the text editor to the active region.
     pub fn perform(&mut self, action: Action) {
-        if self.live().is_some() {
-            self.live_action(action);
-            return;
-        }
-        if self.active.as_ref().is_some_and(|a| a.code().is_some()) {
-            self.code_action(action);
-            return;
-        }
         let Some(active) = &mut self.active else { return };
-        let Mode::Source(content) = &mut active.mode else { return };
+        let (code, content) = match &mut active.mode {
+            Mode::Code(code, content) => (Some(code), content),
+            Mode::Source(content) => (None, content),
+            Mode::Live(_) | Mode::Table(..) => return self.live_action(action),
+        };
         let is_edit = action.is_edit();
         let typed = match &action {
             Action::Edit(Edit::Insert(c)) => Some(*c),
@@ -1043,55 +1039,46 @@ impl Page {
         let new = content.text();
         let local = content_sel(content, &new);
         if !is_edit {
-            self.sel = Sel { anchor: local.anchor + active.region.start, head: local.head + active.region.start };
+            let to_page = |offset| match &code {
+                Some(code) => code.to_page(offset),
+                None => active.region.start + offset,
+            };
+            self.sel = Sel { anchor: to_page(local.anchor), head: to_page(local.head) };
             self.history.break_typing();
             return;
         }
+
         let before = Snapshot { text: self.text.clone(), sel: self.sel };
         self.tentative = None;
-        if let Some(pending) = &self.pending {
-            if new.is_empty() {
-                return;
-            }
-            let (text, start) = pending.materialize(&self.text, &new);
+        if let Some(code) = code {
+            let (text, map) = code.replace(&self.text, &new);
+            let start = active.region.start;
+            self.sel = Sel { anchor: map(local.anchor), head: map(local.head) };
             self.text = text;
-            active.region = start..start + new.len();
-            self.pending = None;
+            self.reparse();
+            self.refresh_code_block(start, &new);
         } else {
-            self.text = edit::splice(&self.text, active.region.clone(), &new);
-            active.region.end = active.region.start + new.len();
+            if let Some(pending) = &self.pending {
+                if new.is_empty() {
+                    return;
+                }
+                let (text, start) = pending.materialize(&self.text, &new);
+                self.text = text;
+                active.region = start..start + new.len();
+                self.pending = None;
+            } else {
+                self.text = edit::splice(&self.text, active.region.clone(), &new);
+                active.region.end = active.region.start + new.len();
+            }
+            active.kind = own_kind(&new);
+            self.sel = Sel { anchor: local.anchor + active.region.start, head: local.head + active.region.start };
+            self.reparse();
         }
-        active.kind = own_kind(&new);
-        self.sel = Sel { anchor: local.anchor + active.region.start, head: local.head + active.region.start };
-        self.reparse();
         self.record(before, typed);
     }
 
-    /// An action of the text editor holding the code of the code block being edited.
-    fn code_action(&mut self, action: Action) {
-        let Some(active) = &mut self.active else { return };
-        let Mode::Code(code, content) = &mut active.mode else { return };
-        let is_edit = action.is_edit();
-        let typed = match &action {
-            Action::Edit(Edit::Insert(c)) => Some(*c),
-            _ => None,
-        };
-        content.perform(action);
-        let new = content.text();
-        let local = content_sel(content, &new);
-        if !is_edit {
-            self.sel = Sel { anchor: code.to_page(local.anchor), head: code.to_page(local.head) };
-            self.history.break_typing();
-            return;
-        }
-        let before = Snapshot { text: self.text.clone(), sel: self.sel };
-        let (text, map) = code.replace(&self.text, &new);
-        let start = active.region.start;
-        self.sel = Sel { anchor: map(local.anchor), head: map(local.head) };
-        self.text = text;
-        self.tentative = None;
-        self.reparse();
-        // The same block with that code, unless the edit made it something else (a closing fence typed in it).
+    /// Keep editing the same code block unless the edit changed its boundaries (e.g. a closing fence).
+    fn refresh_code_block(&mut self, start: usize, new: &str) {
         let block = self.doc.blocks.iter().position(|b| b.range.start == start);
         let code = block.and_then(|b| CodeBody::of(&self.text, &self.doc, b)).filter(|c| c.text() == new);
         match (code, edit::region_at(&self.doc, start), &mut self.active) {
@@ -1106,7 +1093,6 @@ impl Page {
                 self.place(self.sel);
             }
         }
-        self.record(before, typed);
     }
 
     /// Changes the language (the info string) of the code block being edited.

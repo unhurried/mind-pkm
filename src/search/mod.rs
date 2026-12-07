@@ -305,6 +305,26 @@ fn indexable_files(doc_dir: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
+struct IndexChanges {
+    current: HashMap<String, i64>,
+    changed: Vec<(PathBuf, String)>,
+    deleted: Vec<String>,
+}
+
+/// Compare file timestamps without opening the index or reading documents.
+fn index_changes(known: HashMap<String, i64>, files: impl Iterator<Item = (PathBuf, String, i64)>) -> IndexChanges {
+    let mut current = HashMap::new();
+    let mut changed = Vec::new();
+    for (path, rel, mtime) in files {
+        if known.get(&rel) != Some(&mtime) {
+            changed.push((path, rel.clone()));
+        }
+        current.insert(rel, mtime);
+    }
+    let deleted = known.into_keys().filter(|rel| !current.contains_key(rel)).collect();
+    IndexChanges { current, changed, deleted }
+}
+
 // One update at a time per process; another process holding the index lock
 // makes the update a no-op.
 static UPDATE_LOCK: Mutex<()> = Mutex::new(());
@@ -335,16 +355,11 @@ pub(crate) fn update_index_in(config_dir: &Path, doc_dir: &Path) -> Result<(), S
     let rebuild = meta.version != Some(INDEX_SCHEMA_VERSION) || !index_exists(&dir);
     let known = if rebuild { HashMap::new() } else { meta.mtimes };
 
-    let mut current = HashMap::new();
-    let mut changed = Vec::new();
-    for (path, rel) in indexable_files(doc_dir) {
+    let files = indexable_files(doc_dir).into_iter().map(|(path, rel)| {
         let mtime = mtime_millis(&path);
-        if known.get(&rel) != Some(&mtime) {
-            changed.push((path, rel.clone()));
-        }
-        current.insert(rel, mtime);
-    }
-    let deleted: Vec<&String> = known.keys().filter(|k| !current.contains_key(*k)).collect();
+        (path, rel, mtime)
+    });
+    let IndexChanges { mut current, changed, deleted } = index_changes(known, files);
     // Recheck after the potentially long document walk, including a no-op run.
     checked_cache(&config_dir, &cache_dir)?;
     if !rebuild && changed.is_empty() && deleted.is_empty() {
@@ -398,7 +413,7 @@ pub(crate) fn update_index_in(config_dir: &Path, doc_dir: &Path) -> Result<(), S
             ))
             .map_err(|e| e.to_string())?;
     }
-    for rel in deleted {
+    for rel in &deleted {
         writer.delete_term(Term::from_field_text(f.path, rel));
     }
     writer.commit().map_err(|e| e.to_string())?;
@@ -636,6 +651,20 @@ mod tests {
 
     fn find(config: &Path, dir: &Path, q: &str, scope: SearchScope) -> Vec<SearchHit> {
         search_in(config, dir, q, SearchSort::Relevance, scope, DEFAULT_MAX_RESULTS).unwrap()
+    }
+
+    #[test]
+    fn compares_file_times_for_incremental_updates() {
+        let known = [("same", 1), ("edited", 2), ("removed", 3)].map(|(name, time)| (name.to_owned(), time));
+        let files = [("same", 1), ("edited", 1), ("new", 0)]
+            .into_iter()
+            .map(|(name, time)| (PathBuf::from(name), name.to_owned(), time));
+        let changes = index_changes(known.into(), files);
+
+        let changed: Vec<_> = changes.changed.iter().map(|(_, rel)| rel.as_str()).collect();
+        assert_eq!(changed, ["edited", "new"]);
+        assert_eq!(changes.deleted, ["removed"]);
+        assert_eq!(changes.current, HashMap::from([("same".into(), 1), ("edited".into(), 1), ("new".into(), 0)]));
     }
 
     #[test]
