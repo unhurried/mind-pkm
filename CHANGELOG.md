@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.38.0](https://github.com/unhurried/mind-pkm/compare/v0.37.0...v0.38.0) (2026-12-07)
+
+### Features
+
+* feat(licenses): bundle notices in standalone releases ([3f48546](https://github.com/unhurried/mind-pkm/commit/3f48546))
+
+### Bug Fixes
+
+* fix(search): index PDF text using embedded Unicode mappings ([b24a39a](https://github.com/unhurried/mind-pkm/commit/b24a39a))
+
 ## [0.37.0](https://github.com/unhurried/mind-pkm/compare/v0.36.0...v0.37.0) (2026-12-06)
 
 ### Features
