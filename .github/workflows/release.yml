@@ -93,6 +93,7 @@ jobs:
           name: mind-pkm-windows-x64
           path: |
             source/target/release/mind-pkm-windows-x64.zip
+            source/target/release/third-party-sources.zip
             source/target/release/mind-pkm.exe
           retention-days: 3
           if-no-files-found: error

@@ -15,7 +15,7 @@ It reads and writes the same files as the add-on: your Freeplane `.mm` map and t
 
 ## Installation
 
-1. Download `mind-pkm-windows-x64.zip` from the [releases page](../../releases), extract it, and keep its `licenses` directory with `mind-pkm.exe`.
+1. Download `mind-pkm.exe` from the [releases page](../../releases).
 2. Run it, and open your map with File → Open. The last opened map is reopened on the next start, with the zoom level, scroll position and selected nodes it was last shown with (remembered per map in `%APPDATA%\mind-pkm\views.txt`), in a window of the size and position it last had (`window=` in `%APPDATA%\mind-pkm\settings.txt`; remove that line if the window ends up off-screen); a map path given on the command line (or opening a `.mm` file with the exe from Explorer) takes precedence, and a `.md` file opens in the page editor alone (see [Opening Markdown Files](#opening-markdown-files)).
 
 The UI uses the Meiryo UI font; where it is missing, the system's fallback fonts are used. Code in pages (code blocks, inline code, keys) is set in BIZ UDGothic, half-width and full-width characters alike, so that Japanese and ASCII line up (a full-width character is two half-width ones wide); where BIZ UDGothic is missing, in Consolas.
@@ -283,7 +283,7 @@ openspec validate --all --strict      # also run by CI
 
 The `Build` workflow checks non-draft pull requests on Windows. It validates OpenSpec, formatting, Clippy, and tests; it does not build or sign a release executable. A newer update cancels the previous run for the same pull request.
 
-The [Release workflow](.github/workflows/release.yml) checks each push to `main`. It reads Conventional Commits since the last release and applies the highest version increment. A breaking change raises the major version, `feat` the minor version, and `fix` the patch version. When a release is due, the workflow updates `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` in a release commit, builds and signs the Windows executable, and publishes `mind-pkm.exe` and `codesign.cer` under the new `v<version>` tag. Other commits pass through the checks without triggering a version increment on their own.
+The [Release workflow](.github/workflows/release.yml) checks each push to `main`. It reads Conventional Commits since the last release and applies the highest version increment. A breaking change raises the major version, `feat` the minor version, and `fix` the patch version. When a release is due, the workflow updates `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md` in a release commit, builds and signs the Windows executable, and publishes `mind-pkm.exe`, `codesign.cer`, and `third-party-sources.zip` under the new `v<version>` tag. Other commits pass through the checks without triggering a version increment on their own.
 
 Release runs are queued, with up to 100 pending runs. Queue order can differ from push order. A failed run does not stop later runs.
 
@@ -295,5 +295,6 @@ The workflow signs release executables (with `signtool`, SHA-256, timestamped) u
 
 MIT - see [LICENSE](LICENSE).
 
-Third-party license notices and source for MPL-licensed components are included
-in the Windows download; see [licenses](licenses/README.md).
+Choose **Help → Licenses...** in the map window or page editor to read the
+embedded license notices offline. The page links to `third-party-sources.zip`
+for that release. See [third-party notices and source](licenses/README.md).

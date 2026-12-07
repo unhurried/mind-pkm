@@ -32,6 +32,12 @@ impl Editor {
             return self.focus();
         }
         match cmd {
+            C::Licenses => {
+                if let Err(error) = crate::app::licenses::open() {
+                    self.dialogs.push_back(EditorDialog::Message(format!("Could not open licenses: {error}")));
+                }
+                Task::none()
+            }
             C::Open => self.ask_file_to_open(),
             C::Save => self.save(),
             C::OpenAssetsDirectory => {

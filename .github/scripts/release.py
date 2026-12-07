@@ -16,33 +16,43 @@ ASSETS = {
     'mind-pkm.exe': SOURCE / 'target/release/mind-pkm.exe',
     'codesign.cer': SOURCE / 'assets/codesign.cer',
 }
-PACKAGE = 'mind-pkm-windows-x64.zip'
+LEGACY_PACKAGE = 'mind-pkm-windows-x64.zip'
+SOURCE_PACKAGE = 'third-party-sources.zip'
+EMBEDDED_INDEX = 'licenses/source-index.html'
 
 
 def release_assets(tagged=None, commit=None):
     # Existing tags keep their original asset set, including when prepare is
     # processing a newer checkout. Recovery may check out an older commit.
-    if tagged and tagged != commit:
-        has_notices = bool(run('git', 'ls-tree', tagged, '--', 'licenses/third-party.html', cwd=SOURCE))
-    else:
-        has_notices = (SOURCE / 'licenses/third-party.html').is_file()
-    if not has_notices:
-        return ASSETS
-    return {PACKAGE: SOURCE / 'target/release' / PACKAGE,
-            'codesign.cer': SOURCE / 'assets/codesign.cer'}
+    def has_file(path):
+        if tagged and tagged != commit:
+            return bool(run('git', 'ls-tree', tagged, '--', path, cwd=SOURCE))
+        return (SOURCE / path).is_file()
+
+    if has_file(EMBEDDED_INDEX):
+        return {**ASSETS, SOURCE_PACKAGE: SOURCE / 'target/release' / SOURCE_PACKAGE}
+    if has_file('licenses/third-party.html'):
+        return {LEGACY_PACKAGE: SOURCE / 'target/release' / LEGACY_PACKAGE,
+                'codesign.cer': ASSETS['codesign.cer']}
+    return ASSETS
 
 
 def package_release():
-    notices = SOURCE / 'licenses'
-    if not (notices / 'third-party.html').is_file():
+    assets = release_assets()
+    package = next((name for name in (SOURCE_PACKAGE, LEGACY_PACKAGE) if name in assets), None)
+    if package is None:
         return  # Historical releases were distributed as a standalone exe.
+    notices = SOURCE / 'licenses'
     run(sys.executable, 'tools/check_licenses.py', cwd=SOURCE)
-    with zipfile.ZipFile(SOURCE / 'target/release' / PACKAGE, 'w', zipfile.ZIP_DEFLATED) as archive:
-        archive.write(SOURCE / 'target/release/mind-pkm.exe', 'mind-pkm.exe')
+    with zipfile.ZipFile(assets[package], 'w', zipfile.ZIP_DEFLATED) as archive:
+        if package == LEGACY_PACKAGE:
+            archive.write(SOURCE / 'target/release/mind-pkm.exe', 'mind-pkm.exe')
         archive.write(SOURCE / 'LICENSE', 'LICENSE')
         for path in sorted(notices.rglob('*')):
-            if path.is_file():
+            if path.is_file() and path != SOURCE / EMBEDDED_INDEX:
                 archive.write(path, path.relative_to(SOURCE))
+
+
 VERSION = re.compile(r'(?m)^(\[package\]\nname = "mind-pkm"\nversion = )"([0-9]+\.[0-9]+\.[0-9]+)"$')
 LOCK_VERSION = re.compile(r'(?m)^(\[\[package\]\]\nname = "mind-pkm"\nversion = )"([0-9]+\.[0-9]+\.[0-9]+)"$')
 CONVENTIONAL = re.compile(r'^([a-z][a-z0-9-]*)(?:\([^\n)]+\))?(!)?: \S')
@@ -202,13 +212,20 @@ def prepare():
 
 
 def publish_release(tag, commit, tagged, release, assets):
+    expected_assets = release_assets(tagged, commit)
     if tagged is None:
         # Creating the ref explicitly fails on a race instead of moving a tag.
         run('gh', 'api', '--method', 'POST', 'repos/{owner}/{repo}/git/refs',
             '-f', f'ref=refs/tags/{tag}', '-f', f'sha={commit}')
     if release is None:
-        run('gh', 'release', 'create', tag, '--verify-tag', '--draft', '--generate-notes')
-    missing = [str(path) for name, path in release_assets(tagged, commit).items() if name not in assets]
+        args = ['gh', 'release', 'create', tag, '--verify-tag', '--draft', '--generate-notes']
+        if SOURCE_PACKAGE in expected_assets:
+            url = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']
+            args += ['--notes', 'Download **mind-pkm.exe** to run Mind PKM. '
+                     'See **Help → Licenses...** or download the '
+                     f'[third-party notices and corresponding source]({url}/releases/download/{tag}/{SOURCE_PACKAGE}).']
+        run(*args)
+    missing = [str(path) for name, path in expected_assets.items() if name not in assets]
     if missing:
         # Do not use --clobber: retries must never replace an existing asset.
         run('gh', 'release', 'upload', tag, *missing)

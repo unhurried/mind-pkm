@@ -170,7 +170,8 @@ impl Editor {
             | C::ZoomIn
             | C::ZoomOut
             | C::ZoomReset
-            | C::DarkTheme => return false,
+            | C::DarkTheme
+            | C::Licenses => return false,
         }
         true
     }

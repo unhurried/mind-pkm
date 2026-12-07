@@ -78,16 +78,31 @@ class ReleaseStateTest(unittest.TestCase):
         (self.source / 'licenses/third-party.html').write_text('third party')
         (self.source / 'licenses/embedded/data.txt').write_text('embedded notice')
         release.package_release()
-        with zipfile.ZipFile(self.source / 'target/release' / release.PACKAGE) as archive:
+        with zipfile.ZipFile(self.source / 'target/release' / release.LEGACY_PACKAGE) as archive:
             self.assertEqual(set(archive.namelist()), {
                 'mind-pkm.exe', 'LICENSE', 'licenses/third-party.html', 'licenses/embedded/data.txt'})
             self.assertEqual(archive.read('licenses/embedded/data.txt'), b'embedded notice')
 
-    def test_new_release_requires_zip_but_old_tag_keeps_legacy_assets(self):
+    def test_legacy_zip_release_and_previous_exe_only_tag(self):
         (self.source / 'licenses').mkdir()
         (self.source / 'licenses/third-party.html').write_text('notices')
-        self.assertEqual(set(release.release_assets()), {release.PACKAGE, 'codesign.cer'})
+        self.assertEqual(set(release.release_assets()), {release.LEGACY_PACKAGE, 'codesign.cer'})
         self.assertEqual(set(release.release_assets('old', 'new')), set(release.ASSETS))
+
+    def test_standalone_release_has_separate_corresponding_source(self):
+        (self.source / 'target/release').mkdir(parents=True)
+        (self.source / 'licenses/mpl-source').mkdir(parents=True)
+        (self.source / release.EMBEDDED_INDEX).write_text('embedded index')
+        (self.source / 'LICENSE').write_text('Mind PKM license')
+        (self.source / 'licenses/mpl-source/library.crate').write_bytes(b'source')
+        published = {'mind-pkm.exe', 'codesign.cer', release.SOURCE_PACKAGE}
+        self.assertEqual(set(release.release_assets()), published)
+        self.assertTrue(self.check_state('a' * 40, ({'draft': False}, published - {release.SOURCE_PACKAGE}))[-1])
+        self.assertFalse(self.check_state('a' * 40, ({'draft': False}, published))[-1])
+        release.package_release()
+        with zipfile.ZipFile(self.source / 'target/release' / release.SOURCE_PACKAGE) as archive:
+            self.assertEqual(set(archive.namelist()), {'LICENSE', 'licenses/mpl-source/library.crate'})
+            self.assertEqual(archive.read('licenses/mpl-source/library.crate'), b'source')
 
 
 

@@ -23,6 +23,7 @@ mod ime;
 mod keyed_column;
 mod keys;
 mod layout;
+mod licenses;
 mod node_edit;
 mod placed;
 mod press_point;

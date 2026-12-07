@@ -1,7 +1,9 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Mind PKM third-party licenses</title>
 <style>body{font-family:sans-serif;max-width:75em;margin:auto;padding:1em}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body>
-<h1>Third-party licenses</h1><p>Licenses for the Windows build of Mind PKM. Additional notices for embedded data are in the accompanying licenses directory.</p>
+<h1>Mind PKM licenses</h1>
+<!-- embedded notices -->
+<h2 id="dependencies">Windows Rust dependencies</h2>
 {{#each licenses}}
 <section><h2>{{name}}</h2><p>{{#each used_by}}{{crate.name}} {{crate.version}}{{#unless @last}}, {{/unless}}{{/each}}</p><pre>{{text}}</pre></section>
 {{/each}}

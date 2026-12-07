@@ -84,6 +84,7 @@ pub enum EditorCommand {
     ZoomOut,
     ZoomReset,
     DarkTheme,
+    Licenses,
 }
 
 use EditorCommand as C;
@@ -194,6 +195,7 @@ pub const MENUS: &[Menu<EditorCommand>] = &[
             ("Dark Theme", "", C::DarkTheme),
         ],
     ),
+    ("Help", &[("Licenses...", "", C::Licenses)]),
 ];
 
 /// The page's right-click menu: commands of the menu bar, None for a separator.
