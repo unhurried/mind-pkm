@@ -6,7 +6,7 @@ Indexed full-text search over the document directory (F6): finding pages and att
 ## Requirements
 
 ### Requirement: Indexed formats
-The index SHALL cover every file under the document directory except those inside directories whose name starts with `.`: the content of Markdown and plain-text files (`.md`, `.markdown`, `.txt`), the decodable text of PDF files, the content of `.docx`, `.xlsx` and `.pptx` files, and the file name of every file. PDF text SHALL only be decoded using a ToUnicode mapping provided in the PDF. Unmapped text SHALL be skipped. A file that cannot be parsed or has no decodable text SHALL be indexed by name only, and content beyond two million characters SHALL be ignored.
+The index SHALL cover all file names under the document directory, excluding directories whose names start with `.`. It SHALL index up to two million characters from each `.md`, `.markdown`, `.txt`, `.docx`, `.xlsx` and `.pptx` file and from PDF text decoded using the file's ToUnicode mapping. Files without decodable text SHALL be searchable by name only. Unmapped PDF text SHALL be skipped.
 
 #### Scenario: Broken PDF
 - **WHEN** the document directory holds a corrupt `report.pdf`
