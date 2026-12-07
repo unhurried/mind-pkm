@@ -62,6 +62,11 @@ jobs:
         if: steps.release.outputs.needed == 'true'
         working-directory: source
         run: cargo build --release --locked
+      - name: Check PDF data in the executable
+        if: steps.release.outputs.needed == 'true'
+        shell: bash
+        working-directory: source
+        run: if [ -f tools/check_pdf_binary.py ]; then python tools/check_pdf_binary.py target/release/mind-pkm.exe; fi
       - name: Sign
         if: steps.release.outputs.needed == 'true'
         shell: pwsh

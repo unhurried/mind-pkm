@@ -16,7 +16,7 @@ version.
 | Syntax highlighting | The full notices for the two-face syntax and theme data come from [two-face 0.5.2+bat-0.26.1](https://codeberg.org/CosmicHarper/two-face/src/tag/v0.5.2%2Bbat-0.26.1/generated/acknowledgements_full.md). Mind PKM loads the two-face asset sets. |
 | Unicode data | ICU4X, emoji, IDNA, normalization, segmentation, regex and related Unicode tables are included in the report and accompanying Unicode notices. |
 | Linked and bundled code | Additional notices cover the Rust standard library, Zstandard's bundled C implementation, libm (including musl and FreeBSD origins), Iced's Druid layout and tracing-core's spin lock. |
-| PDF indexing | Adobe Glyph List, core font metrics and Apache PDFBox notices are included. See the provenance issue below. |
+| PDF indexing | The repository vendors a MIT-licensed copy of lopdf with its glyph-name tables removed. See the PDF search notes below. |
 | Project assets | The application icon, template, export stylesheet and public signing certificate are project assets. PDF export invokes an installed browser. |
 
 For licenses offered as alternatives, the report records a selected option.
@@ -28,22 +28,21 @@ Build tools and development dependencies are checked for data or code
 included in the output, including the generated IPADIC dictionary. They do
 not otherwise ship with the executable.
 
-## PDF indexing provenance
+## PDF indexing
 
-The license metadata for `pdf-extract 0.12.1` and `lopdf 0.42.0` declares MIT.
-The generated `pdf-extract` glyph table also identifies the Adobe-derived
-htfgen list, LCDF's supplemental TeX glyph table and Apache PDFBox. The two
-PDF crates contain glyph mappings shared with the LCDF table. LCDF's
-repository declares GPL-2.0-only for its code, and the TeX table itself
-does not carry a separate grant. The htfgen additions also lack an explicit
-grant in the source we inspected. The crate metadata and attribution alone
-do not resolve the terms for those additions. Confirm their terms or use
-tables with verified redistribution terms before treating the audit as closed.
+The old PDF extractor combined the Adobe Glyph List, LCDF and htfgen
+extensions, and the Apache PDFBox additions. The redistribution terms of
+the extensions could not be verified. The current release removes
+`pdf-extract` and uses [the local lopdf reader](../vendor/lopdf/README.md)
+instead of the registry copy. Its glyph-name tables are omitted, and PDF
+font text is decoded only from the document's own ToUnicode mapping.
+The fixed ISO 32000-1 PDFDocEncoding mapping remains for document strings
+and passwords. The former AFM metrics and supplementary tables are no
+longer distributed with the current executable.
 
-- [pdf-extract's source comments](https://docs.rs/crate/pdf-extract/0.12.1/source/src/glyphnames.rs)
-- [htfgen input](https://github.com/michal-h21/htfgen/blob/7c95ba3f265b9641802ca3cfe05c9afc873ad467/glyphlist-extended.txt)
-- [LCDF table](https://github.com/kohler/lcdf-typetools/blob/master/texglyphlist.txt) and [project license](https://github.com/kohler/lcdf-typetools#copyright-and-license)
-- [Adobe Glyph List](https://github.com/adobe-type-tools/agl-aglfn) and [Adobe core font metrics terms](https://issues.apache.org/jira/browse/LEGAL-35)
+The release workflow checks the executable for distinctive entries from
+the removed tables. The source review also checks that the lockfile
+resolves only the local lopdf copy and fingerprints its files.
 
 ## Updating the inventory
 

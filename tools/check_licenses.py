@@ -8,6 +8,17 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 STAMP = ROOT / 'licenses/dependencies.sha256'
 REPORT = ROOT / 'licenses/third-party.html'
+PDF_READER = ROOT / 'vendor/lopdf'
+
+
+def check_pdf_reader():
+    packages = tomllib.loads((ROOT / 'Cargo.lock').read_text(encoding='utf-8'))['package']
+    readers = [p for p in packages if p['name'] == 'lopdf']
+    if len(readers) != 1 or 'source' in readers[0] or any(p['name'] == 'pdf-extract' for p in packages):
+        sys.exit('PDF search must use only the reviewed local lopdf reader')
+    dependencies = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))['dependencies']
+    if dependencies.get('lopdf', {}).get('path') != 'vendor/lopdf':
+        sys.exit('PDF search is not using vendor/lopdf')
 
 
 def check_mpl_sources():
@@ -31,9 +42,13 @@ def fingerprint():
         'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'about.toml',
         'about.hbs', 'LICENSE', 'licenses/third-party.html', 'licenses/source-index.html',
     )]
-    reviewed += sorted((ROOT / 'licenses/embedded').iterdir())
-    for path in reviewed:
-        name = path.relative_to(ROOT).as_posix()
+    reviewed.extend((ROOT / 'licenses/embedded').iterdir())
+    reviewed.extend(path for path in PDF_READER.rglob('*') if path.is_file())
+    # WindowsPath's comparison folds case. Sort POSIX strings to get the
+    # same order for the release checkout and for a Linux review.
+    names = sorted(path.relative_to(ROOT).as_posix() for path in reviewed)
+    for name in names:
+        path = ROOT / name
         data = path.read_text(encoding='utf-8')
         # The release workflow changes the application version without changing
         # dependencies. Keep all dependency versions in the fingerprint.
@@ -47,6 +62,7 @@ def fingerprint():
 
 
 if __name__ == '__main__':
+    check_pdf_reader()
     check_mpl_sources()
     value = fingerprint()
     if sys.argv[1:] == ['--update']:

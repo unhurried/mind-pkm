@@ -64,7 +64,27 @@ fn read_text(path: &Path) -> String {
 fn read_pdf(path: &Path) -> String {
     let Ok(bytes) = std::fs::read(path) else { return String::new() };
     // The PDF parser panics on some malformed files; a panic costs only this file.
-    std::panic::catch_unwind(move || pdf_extract::extract_text_from_mem(&bytes).unwrap_or_default()).unwrap_or_default()
+    std::panic::catch_unwind(move || pdf_text(&bytes)).unwrap_or_default()
+}
+
+fn pdf_text(bytes: &[u8]) -> String {
+    let Ok(doc) = lopdf::Document::load_mem(bytes) else { return String::new() };
+    let mut text = String::new();
+    let mut remaining = MAX_CONTENT_CHARS;
+    for page in doc.page_iter() {
+        let Ok(chunks) = doc.extract_page_text_chunks(page) else { continue };
+        for chunk in chunks.into_iter().flatten() {
+            for c in chunk.chars().chain(['\n']).take(remaining) {
+                // Missing glyphs separate surrounding words without being indexed.
+                text.push(if c == char::REPLACEMENT_CHARACTER { ' ' } else { c });
+                remaining -= 1;
+            }
+            if remaining == 0 {
+                return text;
+            }
+        }
+    }
+    text
 }
 
 /// Text of the parts of an Office Open XML package: the content of the
@@ -140,6 +160,73 @@ pub(crate) mod tests {
             zip.write_all(content.as_bytes()).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    /// A two-font PDF. One font has a partial two-byte ToUnicode map.
+    pub(in crate::search) fn write_pdf(path: &Path, mapped: bool) {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.7");
+        let cmap = doc.add_object(Stream::new(
+            dictionary! {},
+            br#"/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Test) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Test-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+4 beginbfchar
+<0001> <6771>
+<0002> <4EAC>
+<0003> <7A7A>
+<0004> <6E2F>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+"#
+            .to_vec(),
+        ));
+        let mut font = dictionary! { "Type" => "Font", "Subtype" => "Type0", "Encoding" => "Identity-H" };
+        if mapped {
+            font.set("ToUnicode", cmap);
+        }
+        let fonts = dictionary! {
+            "Mapped" => doc.add_object(font),
+            "Unmapped" => doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding"
+            }),
+        };
+        let contents = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT /Mapped 12 Tf [<00010002DEAD> <00030004>] TJ /Unmapped 12 Tf (undecodable) Tj ET".to_vec(),
+        ));
+        let pages = doc.new_object_id();
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages,
+            "Resources" => dictionary! { "Font" => fonts },
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => contents,
+        });
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        doc.save(path).unwrap();
+    }
+
+    #[test]
+    fn pdf_decodes_mapped_text_after_an_unknown_two_byte_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("map.pdf");
+        write_pdf(&pdf, true);
+        assert_eq!(extract_text(&pdf).trim(), "東京 空港");
     }
 
     #[test]

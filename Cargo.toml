@@ -26,7 +26,7 @@ tantivy = "0.27"
 lindera = { version = "6.2", features = ["embed-ipadic"] }
 quick-xml = "0.42"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-pdf-extract = "0.12"
+lopdf = { path = "vendor/lopdf", default-features = false }
 opener = "0.9"
 rfd = "0.18"
 trash = "5.2"

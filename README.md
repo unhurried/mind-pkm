@@ -197,7 +197,7 @@ A page's front matter can set its own image folder with `typora-copy-images-to: 
 
 Press `F6` (or `Ctrl+F`) to open the search panel under the map: type keywords and press Enter, and matching files show up in a result list with a short content snippet, the matched keywords highlighted. Double-click a result (or select it and press Enter) to open it: a page in the editor, anything else with its default application.
 
-- **Formats**: Markdown/plain text, PDF, and current-format Office documents (`.docx`, `.xlsx`, `.pptx`). Any other file type is still searchable by file name.
+- **Formats**: Markdown/plain text, PDF text with a Unicode mapping embedded in the document, and current-format Office documents (`.docx`, `.xlsx`, `.pptx`). Scanned PDFs and PDFs without searchable text, as well as other file types, are searchable by file name.
 - **Matching**: multiple space-separated keywords (a full-width space works too) are combined with AND, matched case-insensitively against both file content and file name. Japanese is analyzed morphologically (with the IPADIC dictionary), so `京都` doesn't match `東京都` and `読む` matches `読んだ`.
 - **Sorting**: pages whose file names match every keyword appear first. Within those pages and within the remaining results, the order box sorts by last-modified time, newest first (the default), or by relevance, with greater weight for file-name matches.
 - **Filtering**: the scope box (`Pages` / `Attachments` / `Both`) limits results to pages (the default), attachments, or both. A page is a `.md` file outside any `<page>.assets/` directory; every other file counts as an attachment.

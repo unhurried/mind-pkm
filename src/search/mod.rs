@@ -31,7 +31,7 @@ use tantivy::{DocAddress, Index, IndexReader, Order, ReloadPolicy, TantivyDocume
 /// Bump whenever the analyzer or the indexed fields change so that old and new
 /// tokens no longer match; update_index() then rebuilds the index from scratch.
 // Version 2 also discards content previously indexed through links.
-pub const INDEX_SCHEMA_VERSION: u32 = 2;
+pub const INDEX_SCHEMA_VERSION: u32 = 3;
 
 const TANTIVY_SUBDIR_NAME: &str = "tantivy";
 const META_FILE_NAME: &str = "tantivy.meta";
@@ -837,6 +837,34 @@ mod tests {
         let keep = write(&test_cache(config, d), "tantivy/keep.txt", "keep");
         assert!(update_index_in(config, d).unwrap_err().contains("not owned"));
         assert_eq!(std::fs::read_to_string(keep).unwrap(), "keep");
+    }
+
+    #[test]
+    fn pdf_search_rebuilds_old_cache_and_keeps_filename_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (docs, config) = (&tmp.path().join("docs"), &tmp.path().join("config/mind-pkm"));
+        std::fs::create_dir(docs).unwrap();
+        let pdf = docs.join("report.pdf");
+        extract::tests::write_pdf(&pdf, true);
+        update_index_in(config, docs).unwrap();
+        assert_eq!(paths(&find(config, docs, "東京 空港", SearchScope::All)), vec!["report.pdf"]);
+        assert!(find(config, docs, "undecodable", SearchScope::All).is_empty());
+
+        let meta = test_cache(config, docs).join(META_FILE_NAME);
+        let old_meta = std::fs::read_to_string(&meta).unwrap().replacen(
+            &format!("version={INDEX_SCHEMA_VERSION}"),
+            "version=2",
+            1,
+        );
+        std::fs::write(meta, old_meta).unwrap();
+        let modified = pdf.metadata().unwrap().modified().unwrap();
+        extract::tests::write_pdf(&pdf, false);
+        std::fs::File::options().write(true).open(&pdf).unwrap().set_modified(modified).unwrap();
+
+        assert!(find(config, docs, "空港", SearchScope::All).is_empty());
+        update_index_in(config, docs).unwrap();
+        assert!(find(config, docs, "空港", SearchScope::All).is_empty());
+        assert_eq!(paths(&find(config, docs, "report", SearchScope::All)), vec!["report.pdf"]);
     }
 
     #[test]
