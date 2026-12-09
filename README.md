@@ -216,16 +216,17 @@ These checks inspect paths again before use. They do not provide a filesystem sa
 
 ### Build and Test
 
-These commands are for local development. To reproduce CI locally, use the commands and flags in the [CI check definition](.github/actions/check/action.yml).
+`tools/check.sh` runs the checks CI runs (the CI check definition, [`.github/actions/check/action.yml`](.github/actions/check/action.yml), calls it too). It needs the OpenSpec CLI (`mise install`) and Python 3.11 or later.
 
 ```bash
-cargo test                       # all tests
-cargo clippy --all-targets       # lints
-cargo fmt --check                # formatting
+bash tools/check.sh              # what CI checks: license fingerprint, release script tests, specs, formatting, Clippy, tests
+bash tools/check.sh --fast       # the same without the app::perf tests, which take nearly all of the test time
+cargo test -q search::           # the tests of one module
 cargo build --release            # target/release/mind-pkm(.exe)
+bash tools/ci-status.sh --wait   # the GitHub Actions runs of HEAD, waiting for them to finish (gh CLI)
 ```
 
-To run tests for a single module, pass its name as a filter, for example `cargo test search::`.
+To try the application where there is no desktop (a cloud session or a container, with Xvfb, xdotool and ImageMagick), `tools/gui.sh` runs it on a virtual display and drives it there: `tools/gui.sh sample DIR` makes a disposable map, `tools/gui.sh start DIR/Sample.mm` builds and starts the application, `tools/gui.sh xdo key F1` sends keys and clicks with xdotool, `tools/gui.sh shot shot.png` takes a screenshot and `tools/gui.sh stop` ends it.
 
 The application is developed for Windows but builds and runs on Linux too, which is handy for development; `cargo build --release --target x86_64-pc-windows-gnu` cross-compiles the Windows exe from Linux (with the MinGW toolchain installed).
 

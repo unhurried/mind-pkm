@@ -7,13 +7,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Check license review fingerprint
-      shell: bash
-      working-directory: ${{ inputs.directory }}
-      run: if [ -f tools/check_licenses.py ]; then python tools/check_licenses.py; fi
-    - name: Test release state handling
-      shell: bash
-      run: python "$GITHUB_ACTION_PATH/../../scripts/test_release.py"
     - name: Read toolchain
       id: toolchain
       shell: bash
@@ -36,21 +29,13 @@ runs:
         working_directory: ${{ inputs.directory }}
         install_args: node npm:@fission-ai/openspec
         cache: false
-    - name: Validate specs
+    # The same checks as tools/check.sh locally. The script comes from the
+    # workflow's checkout, so a release recovery of an older commit runs the
+    # current checks.
+    - name: Check
       shell: bash
-      working-directory: ${{ inputs.directory }}
-      env:
-        OPENSPEC_TELEMETRY: '0'
-      run: openspec validate --all --strict
-    - name: Check formatting
-      shell: bash
-      working-directory: ${{ inputs.directory }}
-      run: cargo fmt --check
-    - name: Lint
-      shell: bash
-      working-directory: ${{ inputs.directory }}
-      run: cargo clippy --all-targets --locked -- -D warnings
-    - name: Test
-      shell: bash
-      working-directory: ${{ inputs.directory }}
-      run: cargo test --locked
+      run: |
+        # A Windows path, which bash would not resolve `..` in.
+        action_path=$GITHUB_ACTION_PATH
+        if command -v cygpath >/dev/null 2>&1; then action_path=$(cygpath -u "$action_path"); fi
+        bash "$action_path/../../../tools/check.sh" -C "${{ inputs.directory }}"

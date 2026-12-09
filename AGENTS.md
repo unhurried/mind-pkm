@@ -19,9 +19,9 @@ The Release workflow publishes automatically after a push to `main` when the com
 
 ## Verification
 
-Run the relevant checks using the commands and flags in the [CI check definition](.github/actions/check/action.yml). For release workflow changes, also run `python .github/scripts/test_release.py`. Fix the cause of any failed check and keep the existing test, lint and OpenSpec validation coverage. When updating the pinned Rust toolchain, address new lints in the same change.
+`bash tools/check.sh` runs the checks CI runs: the license review fingerprint, the release script tests, OpenSpec validation, formatting, Clippy and the tests. While iterating, run `bash tools/check.sh --fast`, which skips the `app::perf` tests (nearly all of the test time), or the tests of the module you changed (`cargo test -q markdown::`). Run `bash tools/check.sh` in full before pushing. In Claude Code, a hook runs it before each `git push` and blocks a push that would fail; it does not repeat a full run that already passed for the same files. Fix the cause of any failed check and keep the existing test, lint and OpenSpec validation coverage. When updating the pinned Rust toolchain, address new lints in the same change.
 
-When verifying application behavior or confirming a fix, use the shared desktop to run and interact with the actual application, and check the relevant behavior and visible result. Use a disposable document when appropriate. Run automated tests as well when relevant. If the shared desktop is unavailable, report what prevented the check and what was verified instead. The [cloud development guide](tools/cloud/README.md#codex) covers environment activation and launching the GUI on the shared display.
+When verifying application behavior or confirming a fix, run and interact with the actual application, and check the relevant behavior and visible result: on the shared desktop where there is one (Codex: the [cloud development guide](tools/cloud/README.md#codex) covers environment activation and launching the GUI on the shared display), otherwise on a virtual display with `tools/gui.sh` (Claude Code cloud sessions: the `verify-in-app` skill). Use a disposable document when appropriate (`tools/gui.sh sample DIR`). Run automated tests as well when relevant. If the application cannot be run, report what prevented the check and what was verified instead.
 
 ## Specifications (OpenSpec)
 
@@ -30,7 +30,8 @@ Before implementing a behavior change, create or review its proposal, specificat
 ## Completing tasks with file changes
 
 - For a behavior change, compare its OpenSpec delta with the current requirements and scenarios in `openspec/specs/`. Merge any missing behavior, preserve subsequent changes, and archive the completed change. If it is already reflected in the main specs, archive with `openspec archive <change> --skip-specs`. If a separate review is pending, leave the change open and report what awaits review.
-- Run the relevant checks and review the diff. Commit only the changes for the current task.
+- Run `bash tools/check.sh` and review the diff. Commit only the changes for the current task.
 - Fetch the latest `origin/main` before pushing. Verify that the commits to be pushed contain only changes for the current task, then push directly to `origin/main` with `git push origin HEAD:refs/heads/main` without opening a PR. Never force-push.
-- Consider the task complete once the push succeeds. Report the commit SHA and check results. If the push fails, report that the commit has not reached `origin/main` and explain why.
+- After the push, wait for the CI of the pushed commit with `bash tools/ci-status.sh --wait <sha>`. On `main` this is the Release workflow, the only CI that runs the checks on Windows for a direct push. If it fails, fix the cause in a new commit and push again. If the push fails, report that the commit has not reached `origin/main` and explain why.
+- Consider the task complete once that CI run succeeds. Report the commit SHA, the local check results and the CI result. If you cannot wait for CI, report that it is still running and give its URL.
 - Follow any different delivery instructions the user gives for the current task.

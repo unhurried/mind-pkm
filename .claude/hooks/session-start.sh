@@ -1,11 +1,12 @@
 #!/bin/bash
-# Prepares a Claude Code cloud session so that the Definition of done in
-# CLAUDE.md can be met: the pinned Rust toolchain (rust-toolchain.toml), the
-# OpenSpec CLI at the version CI uses, the tools to run and drive the app under
-# Xvfb, and the crates and a test build (the container is cached afterwards).
-# The Rust toolchain comes from rustup, Node.js and the OpenSpec CLI from mise
-# (mise.toml). Idempotent; does nothing outside cloud sessions. Progress goes to
-# stderr (stdout of a SessionStart hook is added to the session's context).
+# Prepares a Claude Code cloud session for the checks and the application
+# verification in AGENTS.md: the pinned Rust toolchain (rust-toolchain.toml),
+# the OpenSpec CLI at the version CI uses, the tools to run and drive the app
+# under Xvfb (tools/gui.sh), and the crates and a test build (the container is
+# cached afterwards). The Rust toolchain comes from rustup, Node.js and the
+# OpenSpec CLI from mise (mise.toml). Idempotent; does nothing outside cloud
+# sessions. All output goes to stderr: stdout of a SessionStart hook is added
+# to the session's context.
 set -euo pipefail
 
 step() { echo "session-start: $*" >&2; }
@@ -13,6 +14,10 @@ step() { echo "session-start: $*" >&2; }
 if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
   exit 0
 fi
+
+# Keep the output of apt-get, md5sum, the installers and anything else out of
+# the session's context.
+exec 1>&2
 
 cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}"
 
@@ -41,7 +46,7 @@ if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
   done
 fi
 
-# Running the app under Xvfb and driving it (see CLAUDE.md).
+# Running the app under Xvfb, driving it and taking screenshots (tools/gui.sh).
 packages=(xvfb xdotool imagemagick libxkbcommon-x11-0)
 missing=()
 for p in "${packages[@]}"; do
