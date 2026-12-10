@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.39.0](https://github.com/unhurried/mind-pkm/compare/v0.38.0...v0.39.0) (2026-12-10)
+
+### Features
+
+* feat(editor): create new maps with a relative document directory ([78a0304](https://github.com/unhurried/mind-pkm/commit/78a0304))
+
+### Bug Fixes
+
+* fix(agents): give the pre-push hook the mise shims on its PATH ([4532aac](https://github.com/unhurried/mind-pkm/commit/4532aac))
+
 ## [0.38.0](https://github.com/unhurried/mind-pkm/compare/v0.37.0...v0.38.0) (2026-12-07)
 
 ### Features
