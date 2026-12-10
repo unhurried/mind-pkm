@@ -21,6 +21,11 @@ fi
 
 cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}"
 
+# A hook doesn't get the PATH that session-start.sh puts in CLAUDE_ENV_FILE for
+# the Bash tool: add mise's shims (openspec, node) here, as that does.
+export PATH="$PATH:$HOME/.local/bin:$HOME/.local/share/mise/shims"
+export OPENSPEC_TELEMETRY=0
+
 if ! git diff --quiet HEAD --; then
   echo "Blocked: tracked files have uncommitted changes, so the checks would not test what is pushed. Commit or stash them, then push again." >&2
   exit 2

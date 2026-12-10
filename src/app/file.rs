@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 /// Root text and document directory of a new map.
 const NEW_MAP_ROOT_TEXT: &str = "Map";
-const NEW_MAP_DOC_DIR: &str = "C:\\path\\to\\documents";
+const NEW_MAP_DOC_DIR: &str = "docs";
 
 /// What a file dialog was opened for.
 #[derive(Debug, Clone, Copy)]

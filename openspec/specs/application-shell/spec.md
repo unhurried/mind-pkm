@@ -13,11 +13,15 @@ The application SHALL be a single Windows executable that needs no installer, ru
 - **THEN** it runs without installing anything else
 
 ### Requirement: Opening maps
-On start the application SHALL open the map given as the first command-line argument (so `.mm` files can be opened with it from Explorer), else the last opened map if it still exists, else show a welcome screen with Open and New. File → Open SHALL pick a `.mm` file; File → New SHALL create a map with `config > docDirPath > <path>` and `ToDo` nodes. A map opens with the default filter (see map-filter) and the root centered, unless its last view is restored (see Restoring the view).
+On start the application SHALL open the map given as the first command-line argument (so `.mm` files can be opened with it from Explorer), else the last opened map if it still exists, else show a welcome screen with Open and New. File → Open SHALL pick a `.mm` file; File → New SHALL create a map with `config > docDirPath > docs` and `ToDo` nodes. A map opens with the default filter (see map-filter) and the root centered, unless its last view is restored (see Restoring the view).
 
 #### Scenario: Restart
 - **WHEN** the application is closed with a map open and started again without arguments
 - **THEN** the same map is opened
+
+#### Scenario: New map
+- **WHEN** File → New is chosen
+- **THEN** the new map has `config > docDirPath` with the single child `docs` and a `ToDo` node, and no absolute path
 
 ### Requirement: Opening Markdown files with File → Open
 File → Open in the map window SHALL also offer `.md` files: a chosen Markdown file SHALL open in an editor window, in the built-in editor whatever Use Built-in Editor says, and the open map SHALL stay as it is.

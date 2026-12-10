@@ -58,14 +58,16 @@ SmartScreen judges downloads by reputation rather than by the certificate, so it
 
 The conventions are those of the add-on, unchanged:
 
-- The document directory is read from the map: `root > config > docDirPath > <path>` (an absolute path; a relative one is taken relative to the map file).
+- The document directory is read from the map: `root > config > docDirPath > <path>` (an absolute path, or a path relative to the map file, such as `docs`).
 - **Page node**: a node whose text is `<name>` and which links `<docDir>/<name>.md`. **Directory node**: links the directory `<docDir>/<name>/`. A page's attachments live in `<docDir>/<name>.assets/`. Pages are UTF-8 with a BOM.
 - `root > ToDo` holds the task list. Anything under a node named `archive` is hidden by the default filter. Dates are written `yy/MM/dd`.
 - The map grows to the right only: every child of the root is shown on the right of it (a node Freeplane placed on the left included), and nodes added, pasted or moved under the root get `POSITION` "right", so Freeplane shows them on the right too.
 - Links are written the way Freeplane writes them (relative to the map file), and anything in the map this application doesn't use itself - styles, attributes, rich text, hooks - is kept as it is when the map is saved.
 - Supplementary Unicode characters (such as emoji) are saved as UTF-8, so ordinary XML parsers can read them. Existing maps with Freeplane-style surrogate-pair character references can still be opened and are normalized on save. Some Freeplane versions write those nonstandard references again when they save a map.
 
-File → New creates a map skeleton with `config > docDirPath` (edit its child to your document directory) and `ToDo`.
+File → New creates a map skeleton with `config > docDirPath > docs` and `ToDo`. `docs` is relative to the map file: create that folder next to the map after saving it (or edit the child to another path).
+
+To move a PKM folder to another place, keep the map file and its document directory together and use a relative `docDirPath` (for a map made earlier, replace the absolute path in the child of `docDirPath`, e.g. with `docs`): the links in the map are relative to the map file too, so nothing else changes. The original Freeplane add-on may not resolve a relative `docDirPath`, so keep an absolute one for a map that is shared with it.
 
 File → Open opens a map (`.mm`) in place of the open one, or a Markdown file (`.md`) in an editor window of its own (see [Page Editor](#page-editor)), leaving the map as it is.
 
