@@ -338,6 +338,40 @@ mod tests {
         assert_eq!(load_doc_dir(&f.map).unwrap_err(), "config node is missing.");
     }
 
+    fn set_doc_dir_text(f: &mut Fixture, text: &str) {
+        let config = f.map.children(f.map.root())[0];
+        let value = f.map.children(f.map.children(config)[0])[0];
+        f.map.set_text(value, text);
+    }
+
+    #[test]
+    fn a_relative_doc_dir_is_taken_relative_to_the_map_file() {
+        let mut f = Fixture::new();
+        // The tests run in the repository, whose own `docs` folder is where a
+        // lookup relative to the working directory would land.
+        for text in ["docs", "./docs", "docs/", " docs "] {
+            set_doc_dir_text(&mut f, text);
+            assert_eq!(load_doc_dir(&f.map).unwrap(), f.doc_dir, "{text:?}");
+        }
+        // Up from a map in a subfolder.
+        std::fs::create_dir(f.dir.path().join("maps")).unwrap();
+        f.map.save(&f.dir.path().join("maps").join("map.mm")).unwrap();
+        set_doc_dir_text(&mut f, "../docs");
+        assert_eq!(load_doc_dir(&f.map).unwrap(), f.doc_dir);
+        set_doc_dir_text(&mut f, "docs");
+        assert_eq!(load_doc_dir(&f.map).unwrap_err(), "document directory is missing.");
+    }
+
+    #[test]
+    fn a_relative_doc_dir_follows_the_map_file_when_it_is_saved_elsewhere() {
+        let mut f = Fixture::new();
+        set_doc_dir_text(&mut f, "docs");
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(other.path().join("docs")).unwrap();
+        f.map.save(&other.path().join("map.mm")).unwrap();
+        assert_eq!(load_doc_dir(&f.map).unwrap(), paths::normalize(&other.path().join("docs")));
+    }
+
     #[test]
     fn classifies_page_and_directory_nodes() {
         let mut f = Fixture::new();

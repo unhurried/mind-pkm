@@ -239,6 +239,74 @@ fn closing_with_unsaved_changes_asks_and_cancel_keeps_them() {
 }
 
 #[test]
+fn a_new_map_names_a_document_directory_relative_to_the_map() {
+    let mut app = edited_app();
+    send(&mut app, MapMsg::Command(Command::New));
+    send(&mut app, MapMsg::DialogDiscard);
+    let config = map(&app).find_child_by_text(map(&app).root(), "config").unwrap();
+    let key = map(&app).find_child_by_text(config, "docDirPath").unwrap();
+    assert_eq!(map(&app).child_texts(key), vec!["docs"]);
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_pkm_folder_moved_as_a_whole_keeps_working() {
+    use crate::markdown::page::write_page;
+    use crate::pkm::{self, DocType};
+    let source = tempfile::tempdir().unwrap();
+    let docs = source.path().join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let mut built = pkm::new_map("Map", "docs");
+    // Links are relative to the map file once it has one.
+    built.save(&source.path().join("Map.mm")).unwrap();
+    let root = built.root();
+    let plan = built.add_child(root, "Plan");
+    built.set_link_file(plan, &pkm::page_file(&docs, "Plan"));
+    built.add_child(root, "Fresh");
+    write_page(&pkm::page_file(&docs, "Plan"), "### Next Steps\n* One\n").unwrap();
+    built.save(&source.path().join("Map.mm")).unwrap();
+    let saved = std::fs::read_to_string(source.path().join("Map.mm")).unwrap();
+    assert!(saved.contains("LINK=\"docs/Plan.md\"") && !saved.contains(&*source.path().to_string_lossy()));
+
+    // Move the folder: copy it elsewhere and drop the original.
+    let moved = tempfile::tempdir().unwrap();
+    copy_dir(source.path(), moved.path());
+    drop(source);
+
+    let mut app = App::new(remove_in_temp);
+    let _ = app.start(Some(moved.path().join("Map.mm")), super::INITIAL_WINDOW);
+    let doc_dir = pkm::load_doc_dir(map(&app)).unwrap();
+    assert_eq!(doc_dir, crate::paths::normalize(&moved.path().join("docs")));
+    let plan = map(&app).find_child_by_text(root, "Plan").unwrap();
+    assert_eq!(pkm::doc_type(map(&app), plan, &doc_dir), Some(DocType::Page));
+
+    // The Next Steps are synced from the moved page.
+    let update = next_steps::compute(&next_steps::snapshot(map(&app), &doc_dir), chrono::Local::now().date_naive());
+    let generation = app.doc.as_ref().unwrap().generation();
+    send(&mut app, MapMsg::NextStepsComputed(generation, Box::new(update)));
+    assert_eq!(map(&app).child_texts(plan), vec!["One"]);
+
+    // New Page writes into the moved document directory and links relative to the map.
+    let fresh = map(&app).find_child_by_text(root, "Fresh").unwrap();
+    app.doc.as_mut().unwrap().select(vec![fresh]);
+    send(&mut app, MapMsg::Command(Command::NewPage));
+    assert!(moved.path().join("docs").join("Fresh.md").is_file());
+    assert_eq!(map(&app).link(fresh), Some("docs/Fresh.md"));
+}
+
+#[test]
 fn new_map_with_unsaved_changes_can_discard_them() {
     let mut app = edited_app();
     send(&mut app, MapMsg::Command(Command::New));
