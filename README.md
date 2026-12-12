@@ -256,7 +256,7 @@ cargo fetch --locked                  # the crates
 cargo test --locked --no-run          # also downloads the IPADIC dictionary
 ```
 
-Then switch back to the allowlist: building, testing and `openspec validate` need no network until the dependencies change (`Cargo.lock`, the OpenSpec CLI in `mise.toml`); a new toolchain in `rust-toolchain.toml` only needs `mise install`. To look at the UI, run the app under Xvfb and drive it with `xdotool` (that repository's README, GUI apps).
+Then switch back to the allowlist: building, testing and `openspec validate` need no network until the dependencies change (`Cargo.lock`, the OpenSpec CLI in `mise.toml`); a new toolchain in `rust-toolchain.toml` only needs `mise install`. To look at the UI, run the app under Xvfb and drive it with `xdotool` (`tools/gui.sh`, see [Build and Test](#build-and-test)).
 
 ### Source Layout
 

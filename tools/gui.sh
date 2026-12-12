@@ -36,7 +36,7 @@ display() { [ -f "$state/display" ] || die "not started (tools/gui.sh start)"; c
 need() {
   for tool in "$@"; do
     command -v "$tool" >/dev/null 2>&1 ||
-      die "$tool is missing (cloud sessions get it from the SessionStart hook; elsewhere apt-get install xvfb xdotool imagemagick)"
+      die "$tool is missing (cloud sessions get it from the SessionStart hook; elsewhere apt-get install xvfb xdotool imagemagick libxcursor1 libxkbcommon-x11-0)"
   done
 }
 stop_pid() {

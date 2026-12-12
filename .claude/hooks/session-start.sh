@@ -47,7 +47,7 @@ if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
 fi
 
 # Running the app under Xvfb, driving it and taking screenshots (tools/gui.sh).
-packages=(xvfb xdotool imagemagick libxkbcommon-x11-0)
+packages=(xvfb xdotool imagemagick libxcursor1 libxkbcommon-x11-0)
 missing=()
 for p in "${packages[@]}"; do
   dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p")
