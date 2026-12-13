@@ -12,6 +12,7 @@
 
 use crate::markdown::blanks::{self, BlankLine};
 use crate::markdown::edit::{self, CodeBody, Edited, Pending, Sel};
+use crate::markdown::fragment;
 use crate::markdown::history::{AssetRename, History, Snapshot};
 use crate::markdown::lists::{self, Shift};
 use crate::markdown::live::{self, Display};
@@ -57,7 +58,7 @@ pub enum Mode {
     Code(CodeBody, Content),
     /// Another code-like block (math, HTML, front matter...), as its source
     /// in a text editor.
-    Source(Content),
+    Source(CodeBody, Content),
 }
 
 pub struct Active {
@@ -73,7 +74,7 @@ impl Active {
     pub fn live(&self) -> Option<&Live> {
         match &self.mode {
             Mode::Live(live) | Mode::Table(_, live) => Some(live),
-            Mode::Code(..) | Mode::Source(_) => None,
+            Mode::Code(..) | Mode::Source(..) => None,
         }
     }
 
@@ -101,9 +102,17 @@ impl Active {
     }
 
     /// The text editor, when the region is edited as code or source.
+    /// The lines a math or HTML block's source editor shows.
+    pub fn source_body(&self) -> Option<&CodeBody> {
+        match &self.mode {
+            Mode::Source(body, _) => Some(body),
+            _ => None,
+        }
+    }
+
     pub fn content(&self) -> Option<&Content> {
         match &self.mode {
-            Mode::Code(_, content) | Mode::Source(content) => Some(content),
+            Mode::Code(_, content) | Mode::Source(_, content) => Some(content),
             Mode::Live(_) | Mode::Table(..) => None,
         }
     }
@@ -129,8 +138,15 @@ fn cell_text(text: &str) -> String {
 
 /// The source after replacing the shown range `shown` of `display` (or
 /// inserting at the source offset `cursor` when it is empty) with `insert`,
-/// and the cursor after it.
-fn replace_shown(source: &str, display: &Display, shown: Range<usize>, cursor: usize, insert: &str) -> (String, usize) {
+/// its lines in the containers `kinds`; and the cursor after it.
+fn replace_shown(
+    source: &str,
+    display: &Display,
+    shown: Range<usize>,
+    cursor: usize,
+    insert: &str,
+    kinds: &[ContainerKind],
+) -> (String, usize) {
     let mut out = source.to_string();
     let at = if shown.is_empty() {
         cursor.min(out.len())
@@ -142,7 +158,9 @@ fn replace_shown(source: &str, display: &Display, shown: Range<usize>, cursor: u
         }
         at
     };
-    out.insert_str(at, insert);
+    let followed = !out[at..].split('\n').next().unwrap_or_default().trim().is_empty();
+    let insert = fragment::prefixed(insert, kinds, followed);
+    out.insert_str(at, &insert);
     (out, at + insert.len())
 }
 
@@ -500,11 +518,10 @@ impl Page {
                     self.sel = Sel { anchor: code.to_page(local.anchor), head: code.to_page(local.head) };
                     return;
                 }
-                Mode::Source(content) => {
-                    let text = &self.text[a.region.clone()];
-                    let local = Sel { anchor: sel.anchor - a.region.start, head: sel.head - a.region.start };
-                    move_content(content, text, local);
-                    self.sel = sel;
+                Mode::Source(body, content) => {
+                    let local = Sel { anchor: body.to_body(sel.anchor), head: body.to_body(sel.head) };
+                    move_content(content, body.text(), local);
+                    self.sel = Sel { anchor: body.to_page(local.anchor), head: body.to_page(local.head) };
                     return;
                 }
             }
@@ -567,12 +584,12 @@ impl Page {
                     self.active = Some(Active { region, kind, mode: Mode::Code(code, content) });
                 } else {
                     // Another code-like block: its source.
-                    let within = |o: usize| o.clamp(region.start, region.end) - region.start;
-                    let local = Sel { anchor: within(sel.anchor), head: within(sel.head) };
-                    let mut content = Content::with_text(source);
-                    move_content(&mut content, source, local);
-                    self.sel = Sel { anchor: local.anchor + region.start, head: local.head + region.start };
-                    self.active = Some(Active { region, kind, mode: Mode::Source(content) });
+                    let body = CodeBody::source(&self.text, region.clone(), kinds);
+                    let local = Sel { anchor: body.to_body(sel.anchor), head: body.to_body(sel.head) };
+                    let mut content = Content::with_text(body.text());
+                    move_content(&mut content, body.text(), local);
+                    self.sel = Sel { anchor: body.to_page(local.anchor), head: body.to_page(local.head) };
+                    self.active = Some(Active { region, kind, mode: Mode::Source(body, content) });
                 }
             }
             None => self.start_pending(edit::gap_pending(&self.text, &self.doc, head, None)),
@@ -625,7 +642,7 @@ impl Page {
         let (live, cell) = match &mut a.mode {
             Mode::Live(live) => (live, None),
             Mode::Table(state, live) => (live, Some(&*state)),
-            Mode::Code(..) | Mode::Source(_) => return,
+            Mode::Code(..) | Mode::Source(..) => return,
         };
         let (display, sel) = if let Some(state) = cell {
             let raw = &state.table.rows[state.cell.0][state.cell.1];
@@ -696,15 +713,11 @@ impl Page {
             Mode::Live(l) | Mode::Table(_, l) => {
                 l.sel.is_empty() && if right { l.sel.head >= l.display.text.len() } else { l.sel.head == 0 }
             }
-            Mode::Code(_, content) => {
+            Mode::Code(_, content) | Mode::Source(_, content) => {
                 let c = content.cursor();
                 let text = content.text();
                 let at = offset_of(&text, c.position);
                 c.selection.is_none() && if right { at >= text.len() } else { at == 0 }
-            }
-            Mode::Source(_) => {
-                self.sel.is_empty()
-                    && if right { self.sel.head >= a.region.end } else { self.sel.head <= a.region.start }
             }
         }
     }
@@ -793,16 +806,22 @@ impl Page {
             Mode::Live(live) => &*live,
             Mode::Table(state, live) => {
                 let raw = state.table.rows[state.cell.0][state.cell.1].clone();
-                let (new, cursor) = replace_shown(&raw, &live.display, shown, state.cell_sel.head, &cell_text(insert));
+                let (new, cursor) =
+                    replace_shown(&raw, &live.display, shown, state.cell_sel.head, &cell_text(insert), &[]);
                 state.table.rows[state.cell.0][state.cell.1] = new;
                 state.cell_sel = Sel::caret(cursor);
                 self.apply_table_source();
                 self.record(before, typed);
                 return;
             }
-            Mode::Code(..) | Mode::Source(_) => return,
+            Mode::Code(..) | Mode::Source(..) => return,
         };
-        let (text, cursor) = replace_shown(&self.text, &live.display, shown, self.sel.head, insert);
+        // Lines added stay in the containers of the paragraph.
+        let kinds = match block.filter(|_| !a.region.is_empty()) {
+            Some(b) => fragment::line_kinds(&self.doc, b),
+            None => edit::gap_pending(&self.text, &self.doc, a.region.start, None).outer,
+        };
+        let (text, cursor) = replace_shown(&self.text, &live.display, shown, self.sel.head, insert, &kinds);
         let start = a.region.start;
         let end = (a.region.end + text.len()).saturating_sub(self.text.len()).max(start);
         let emptied = if insert.is_empty()
@@ -1025,9 +1044,9 @@ impl Page {
     /// Applies an action of the text editor to the active region.
     pub fn perform(&mut self, action: Action) {
         let Some(active) = &mut self.active else { return };
-        let (code, content) = match &mut active.mode {
-            Mode::Code(code, content) => (Some(code), content),
-            Mode::Source(content) => (None, content),
+        let (body, content, is_code) = match &mut active.mode {
+            Mode::Code(body, content) => (body, content, true),
+            Mode::Source(body, content) => (body, content, false),
             Mode::Live(_) | Mode::Table(..) => return self.live_action(action),
         };
         let is_edit = action.is_edit();
@@ -1039,39 +1058,24 @@ impl Page {
         let new = content.text();
         let local = content_sel(content, &new);
         if !is_edit {
-            let to_page = |offset| match &code {
-                Some(code) => code.to_page(offset),
-                None => active.region.start + offset,
-            };
-            self.sel = Sel { anchor: to_page(local.anchor), head: to_page(local.head) };
+            self.sel = Sel { anchor: body.to_page(local.anchor), head: body.to_page(local.head) };
             self.history.break_typing();
             return;
         }
 
         let before = Snapshot { text: self.text.clone(), sel: self.sel };
         self.tentative = None;
-        if let Some(code) = code {
-            let (text, map) = code.replace(&self.text, &new);
-            let start = active.region.start;
-            self.sel = Sel { anchor: map(local.anchor), head: map(local.head) };
-            self.text = text;
+        let (text, map) = body.replace(&self.text, &new);
+        let start = active.region.start;
+        self.sel = Sel { anchor: map(local.anchor), head: map(local.head) };
+        self.text = text;
+        if is_code {
             self.reparse();
             self.refresh_code_block(start, &new);
         } else {
-            if let Some(pending) = &self.pending {
-                if new.is_empty() {
-                    return;
-                }
-                let (text, start) = pending.materialize(&self.text, &new);
-                self.text = text;
-                active.region = start..start + new.len();
-                self.pending = None;
-            } else {
-                self.text = edit::splice(&self.text, active.region.clone(), &new);
-                active.region.end = active.region.start + new.len();
-            }
+            active.region.end = map(new.len());
+            *body = CodeBody::source(&self.text, active.region.clone(), body.kinds().to_vec());
             active.kind = own_kind(&new);
-            self.sel = Sel { anchor: local.anchor + active.region.start, head: local.head + active.region.start };
             self.reparse();
         }
         self.record(before, typed);
@@ -1123,7 +1127,7 @@ impl Page {
     /// Whether the block being edited (shown as source or code) is the last
     /// block of the quote or list item it is in.
     pub fn ends_container(&self) -> bool {
-        if !self.active.as_ref().is_some_and(|a| matches!(a.mode, Mode::Code(..) | Mode::Source(_))) {
+        if !self.active.as_ref().is_some_and(|a| matches!(a.mode, Mode::Code(..) | Mode::Source(..))) {
             return false;
         }
         let Some(&innermost) = self.active_block().and_then(|b| self.doc.blocks[b].outer.last()) else { return false };
@@ -1347,6 +1351,25 @@ impl Page {
             return raw.get(state.cell_sel.range()).unwrap_or_default().to_string();
         }
         self.text[self.sel.range()].to_string()
+    }
+
+    /// What copying the selection takes: without the prefixes of the quotes
+    /// and list items it is only a part of.
+    pub fn copied_source(&self) -> String {
+        if let Some((first, last)) = self.selected_range() {
+            return fragment::copy_blocks(&self.doc, first, last);
+        }
+        if self.active.as_ref().is_some_and(|a| a.table().is_some()) {
+            return self.selected_source();
+        }
+        fragment::copy_text(&self.doc, self.sel.range())
+    }
+
+    /// The first and last of the selected blocks.
+    pub fn selected_range(&self) -> Option<(usize, usize)> {
+        let (a, b) = self.blocks?;
+        let (first, last) = (a.min(b), a.max(b));
+        (last < self.doc.blocks.len()).then_some((first, last))
     }
 
     /// The range of the selected blocks.

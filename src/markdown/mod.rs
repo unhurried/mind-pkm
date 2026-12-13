@@ -10,6 +10,7 @@ pub mod edit;
 pub mod export;
 pub mod find;
 pub mod format;
+pub mod fragment;
 pub mod history;
 pub mod html;
 pub mod images;

@@ -6,6 +6,7 @@ use super::page::{Page, content_sel};
 use super::{Editor, EditorMsg};
 use crate::markdown::edit::{self, Sel};
 use crate::markdown::format::{self, InlineStyle};
+use crate::markdown::fragment;
 use iced::Task;
 use iced::widget::text_editor::Action;
 
@@ -174,25 +175,23 @@ impl Editor {
 
     /// Removes the selected blocks; typing `with` puts a paragraph of it in their place.
     pub(super) fn delete_blocks(&mut self, with: Option<char>) {
-        let Some(range) = self.page.blocks_range() else { return };
-        let text = self.page.text();
-        let insert = with.map(String::from).unwrap_or_default();
-        let (new, at) = if !insert.is_empty() {
-            (edit::splice(text, range.clone(), &insert), range.start + insert.len())
-        } else if text[range.end..].trim().is_empty() {
-            // The last blocks: the blank lines before them go too.
-            let before = text[..range.start].trim_end().len();
-            let end = if before == 0 { "" } else { "\n" };
-            (format!("{}{end}", &text[..before]), before)
-        } else {
-            // The blank lines after the blocks go with them.
-            let after = &text[range.end..];
-            let whitespace = &after[..after.len() - after.trim_start().len()];
-            // Keep the indentation of the next block; only consume complete lines.
-            let end = range.end + whitespace.rfind('\n').map_or(0, |i| i + 1);
-            (edit::splice(text, range.start..end, ""), range.start)
-        };
+        match with {
+            Some(c) => self.replace_blocks(&c.to_string()),
+            None => {
+                let Some((first, last)) = self.page.selected_range() else { return };
+                let edited = fragment::delete_blocks(self.page.doc(), first, last);
+                self.page.deselect_blocks();
+                self.page.apply(edited);
+            }
+        }
+    }
+
+    /// Puts `with` in place of the selected blocks, in the quotes and list
+    /// item of the first one.
+    pub(super) fn replace_blocks(&mut self, with: &str) {
+        let Some((first, last)) = self.page.selected_range() else { return };
+        let edited = fragment::replace_blocks(self.page.doc(), first, last, with);
         self.page.deselect_blocks();
-        self.page.apply(edit::Edited { text: new, sel: Sel::caret(at), pending: None });
+        self.page.apply(edited);
     }
 }

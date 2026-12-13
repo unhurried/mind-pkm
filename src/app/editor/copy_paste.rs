@@ -5,7 +5,6 @@ use super::clipboard::{self, ClipboardContent};
 use super::page::{Mode, content_sel};
 use super::{Editor, EditorMsg, EditorPrefs, Effect};
 use crate::app::blocking;
-use crate::markdown::edit::{self, Sel};
 use crate::markdown::paste::{self, Paste};
 use crate::markdown::{html, images, table};
 use iced::Task;
@@ -36,7 +35,8 @@ impl Editor {
         let (text, is_code) = match (&self.source, active_mode) {
             (Some(source), _) => (source.selection().unwrap_or_default(), false),
             (None, Some(Mode::Code(_, content))) => (content.selection().unwrap_or_default(), true),
-            (None, _) => (self.page.selected_source(), false),
+            (None, Some(Mode::Source(_, content))) => (content.selection().unwrap_or_default(), false),
+            (None, _) => (self.page.copied_source(), false),
         };
         if text.is_empty() {
             return false;
@@ -94,11 +94,7 @@ impl Editor {
     /// Inserts text at the cursor (in place of the selected blocks).
     pub(super) fn insert_text(&mut self, text: &str) {
         if self.page.selected_blocks().is_some() {
-            let Some(range) = self.page.blocks_range() else { return };
-            let new = edit::splice(self.page.text(), range.clone(), text);
-            self.page.deselect_blocks();
-            self.page.apply(edit::Edited { text: new, sel: Sel::caret(range.start + text.len()), pending: None });
-            return;
+            return self.replace_blocks(text);
         }
         if let Some(source) = &mut self.source {
             source.perform(Action::Edit(Edit::Paste(Arc::new(text.to_string()))));

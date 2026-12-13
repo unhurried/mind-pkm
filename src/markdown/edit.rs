@@ -496,7 +496,8 @@ pub fn gap_pending(text: &str, doc: &Document, at: usize, depth: Option<usize>) 
     Pending { at, prefix, suffix: inner.prefixed(&p.suffix, ends_blank), outer: inner.kinds }
 }
 
-/// The code of a code block as the editor shows it: its lines between the
+/// The code of a code block (or a math or HTML block's source, see
+/// `source`) as the editor shows it: its lines between the
 /// fences, without the prefixes of the containers around it and the
 /// indentation of its fence (an indented block's four spaces). Its fences
 /// are not shown; the info string is edited on its own.
@@ -558,6 +559,19 @@ impl CodeBody {
             return Some(CodeBody { lines, empty_at: Some(empty_at), info, info_range });
         }
         Some(CodeBody { lines: Inner::new(text, start..end, kinds, true), empty_at: None, info, info_range })
+    }
+
+    /// The source of a math or HTML block (`region`) without the prefixes of
+    /// the containers `kinds` around it; it has no fences to hide.
+    pub fn source(text: &str, region: Range<usize>, kinds: Vec<ContainerKind>) -> CodeBody {
+        let info_range = region.start..region.start;
+        let lines = Inner::new(text, region, kinds, true);
+        CodeBody { lines, empty_at: None, info: String::new(), info_range }
+    }
+
+    /// The containers whose prefixes its lines do not show.
+    pub fn kinds(&self) -> &[ContainerKind] {
+        &self.lines.kinds
     }
 
     pub fn text(&self) -> &str {

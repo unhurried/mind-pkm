@@ -530,8 +530,12 @@ impl Editor {
                 return scroll::reveal_caret(self.id("active-box"), self.id("doc"), caret);
             }
             (None, Some(a)) => {
-                let text = &self.page.text()[a.region.clone()];
-                let at = self.page.sel().head.clamp(a.region.start, a.region.end) - a.region.start;
+                let head = self.page.sel().head.clamp(a.region.start, a.region.end);
+                // A math or HTML block's editor shows its lines without prefixes.
+                let (text, at) = match a.source_body() {
+                    Some(body) => (body.text(), body.to_body(head)),
+                    None => (&self.page.text()[a.region.clone()], head - a.region.start),
+                };
                 (text[..at].to_string(), a.kind.clone())
             }
             _ => return Task::none(),

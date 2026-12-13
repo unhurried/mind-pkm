@@ -260,7 +260,7 @@ impl Editor {
                 return container(self.live_view(a, live, ctx, prefs, width)).id(self.id("active-box")).into();
             }
             Mode::Code(code, content) => return self.code_editor(a, code, content, ctx, prefs),
-            Mode::Source(content) => content,
+            Mode::Source(_, content) => content,
         };
         let (size, font, padding) = region_text_style(&a.kind, ctx.zoom);
         let code = a.kind.is_code();
@@ -288,7 +288,7 @@ impl Editor {
         // Math and diagrams show what they become below their source.
         let preview: Option<Element<EditorMsg>> = match &a.kind {
             BlockKind::Math => {
-                let tex = self.page.text()[a.region.clone()].trim().trim_start_matches("$$").trim_end_matches("$$");
+                let tex = self.active_source(a).trim().trim_start_matches("$$").trim_end_matches("$$");
                 Some(math_view(tex.trim(), true, ctx))
             }
             k if k.is_mermaid() => Some(mermaid_view(&self.active_diagram(a), ctx, width)),
@@ -301,6 +301,12 @@ impl Editor {
         container(shown).id(self.id("active-box")).into()
     }
 
+    /// The source of the block being edited, without the prefixes of the
+    /// quotes and list items around a math or HTML block.
+    fn active_source<'a>(&'a self, a: &'a Active) -> &'a str {
+        a.source_body().map_or_else(|| &self.page.text()[a.region.clone()], CodeBody::text)
+    }
+
     /// The source of the Mermaid block being edited, keyed like the renders
     /// requested for the page's blocks.
     pub(in crate::app::editor) fn active_diagram(&self, a: &Active) -> String {
@@ -308,7 +314,7 @@ impl Editor {
         if let Some(b) = block {
             return crate::app::editor::render::mermaid_source(self.page.doc(), b);
         }
-        let src = &self.page.text()[a.region.clone()];
+        let src = self.active_source(a);
         let body = src.split_once('\n').map_or("", |(_, b)| b);
         let body = body.rsplit_once('\n').map_or(body, |(b, last)| {
             if last.trim().starts_with("```") || last.trim().starts_with("~~~") { b } else { body }

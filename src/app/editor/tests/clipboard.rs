@@ -244,3 +244,190 @@ fn insert_link_in_source_mode_takes_the_clipboard_url() {
     typing(&mut app, id, "x");
     assert_eq!(page_text(&app, id), "a [x](https://x.org)word\n");
 }
+
+/// Pastes `clip` with the cursor after `after` in `page`; the page then.
+fn paste_after(page: &str, after: &str, clip: &str) -> String {
+    let (mut app, _f, _, _) = app_with_page(page);
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, after);
+    pasted(&mut app, id, clip, None, false);
+    page_text(&app, id)
+}
+
+#[test]
+fn several_lines_pasted_in_quotes_and_list_items_stay_in_them() {
+    for (page, after, clip, expected) in [
+        ("> a\n", "a", "b1\n\nb2", "> ab1\n>\n> b2\n"),
+        // Text after the cursor stays in the quote, on the last line pasted.
+        ("> ac\n", "a", "b1\n\nb2", "> ab1\n>\n> b2c\n"),
+        ("> ac\n", "a", "b1\n", "> ab1\n> c\n"),
+        ("> a\n", "a", "b1\nb2", "> ab1\n> b2\n"),
+        ("> > a\n", "a", "b1\n\nb2", "> > ab1\n> >\n> > b2\n"),
+        ("- a\n- z\n", "a", "b1\n\nb2", "- ab1\n\n  b2\n- z\n"),
+        ("- ac\n", "a", "b1\n", "- ab1\n  c\n"),
+        ("- [ ] a\n", "a", "b1\n\nb2", "- [ ] ab1\n\n  b2\n"),
+        ("- p\n  - a\n", "a", "b1\n\nb2", "- p\n  - ab1\n\n    b2\n"),
+        ("- a\n\n  c\n", "c", "b1\n\nb2", "- a\n\n  cb1\n\n  b2\n"),
+        ("> 1. a\n", "a", "b1\n\nb2", "> 1. ab1\n>\n>    b2\n"),
+        ("> # T\n", "T", "b1\n\nb2", "> # Tb1\n>\n> b2\n"),
+        ("t[^n]\n\n[^n]: a\n", "[^n]: a", "b1\n\nb2", "t[^n]\n\n[^n]: ab1\n\n    b2\n"),
+        // At the top level, the text goes in as it is.
+        ("a\n", "a", "b1\n\nb2", "ab1\n\nb2\n"),
+    ] {
+        assert_eq!(paste_after(page, after, clip), expected, "{clip:?} after {after:?} in {page:?}");
+    }
+}
+
+#[test]
+fn html_and_files_inserted_in_a_quote_stay_in_it() {
+    let (mut app, _f, _, _) = app_with_page("> a\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "a");
+    pasted(&mut app, id, "b1\nb2", Some("<p>b1</p><p>b2</p>"), false);
+    assert_eq!(page_text(&app, id), "> ab1\n>\n> b2\n");
+
+    let (mut app, _f, _, _) = app_with_page("- a\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "a");
+    editor(&mut app, id, EditorMsg::Inserted(Ok(vec!["![x](x.png)".into(), "![y](y.png)".into()])));
+    assert_eq!(page_text(&app, id), "- a![x](x.png)\n  ![y](y.png)\n");
+}
+
+#[test]
+fn several_lines_pasted_over_a_selection_in_a_quote_stay_in_it() {
+    let (mut app, _f, _, _) = app_with_page("> aXc\n");
+    let id = open_with_f1(&mut app);
+    select(&mut app, id, "X");
+    pasted(&mut app, id, "b1\n\nb2", None, false);
+    assert_eq!(page_text(&app, id), "> ab1\n>\n> b2c\n");
+}
+
+/// A page with the blocks `from` to `to` selected.
+fn with_blocks(page: &str, from: usize, to: usize) -> (App, Fixture, window::Id) {
+    let (mut app, f, _, _) = app_with_page(page);
+    let id = open_with_f1(&mut app);
+    app.editors.get_mut(&id).unwrap().page.select_blocks(from, to);
+    (app, f, id)
+}
+
+const QUOTE: &str = "> a\n>\n> b\n>\n> c\n\nz\n";
+
+#[test]
+fn pasting_or_typing_over_selected_blocks_keeps_their_quote() {
+    for (page, from, to, expected) in [
+        (QUOTE, 1, 2, "> a\n>\n> x\n>\n> y\n\nz\n"),
+        (QUOTE, 0, 1, "> x\n>\n> y\n>\n> c\n\nz\n"),
+        // Into the containers of the first selected block.
+        (QUOTE, 2, 3, "> a\n>\n> b\n>\n> x\n>\n> y\n"),
+        ("z\n\n> a\n>\n> b\n", 0, 1, "x\n\ny\n\n> b\n"),
+        ("- a\n\n  b\n\n  c\n", 1, 2, "- a\n\n  x\n\n  y\n"),
+    ] {
+        let (mut app, _f, id) = with_blocks(page, from, to);
+        pasted(&mut app, id, "x\n\ny", None, false);
+        assert_eq!(page_text(&app, id), expected, "blocks {from}..={to} of {page:?}");
+    }
+    let (mut app, _f, id) = with_blocks(QUOTE, 1, 2);
+    let event = crate::app::test_support::typing_event(Key::Character("x".into()), Modifiers::empty(), "x");
+    send(&mut app, Message::Window(id, WindowEvent::Key(event)));
+    assert_eq!(page_text(&app, id), "> a\n>\n> x\n\nz\n");
+    typing(&mut app, id, "y");
+    assert_eq!(page_text(&app, id), "> a\n>\n> xy\n\nz\n");
+}
+
+#[test]
+fn deleting_selected_blocks_leaves_no_empty_quote_lines() {
+    for (page, from, to, expected) in [
+        (QUOTE, 0, 1, "> c\n\nz\n"),
+        (QUOTE, 1, 1, "> a\n>\n> c\n\nz\n"),
+        (QUOTE, 1, 2, "> a\n\nz\n"),
+        (QUOTE, 2, 3, "> a\n>\n> b\n"),
+        (QUOTE, 0, 2, "z\n"),
+        ("z\n\n> a\n>\n> b\n", 1, 1, "z\n\n> b\n"),
+        // Separate quotes stay separate.
+        ("> a\n\nb\n\n> c\n", 1, 1, "> a\n\n> c\n"),
+        ("> > a\n> >\n> > b\n>\n> c\n", 1, 1, "> > a\n>\n> c\n"),
+        // The top level as before: blank rows before the blocks stay.
+        ("a\n\n\n\nb\n\nc\n", 1, 1, "a\n\n\n\nc\n"),
+    ] {
+        let (mut app, _f, id) = with_blocks(page, from, to);
+        press(&mut app, id, "x", Modifiers::CTRL);
+        assert_eq!(page_text(&app, id), expected, "blocks {from}..={to} of {page:?}");
+    }
+}
+
+#[test]
+fn copying_leaves_out_the_prefixes_of_containers_partly_selected() {
+    for (page, from, to, expected) in [
+        (QUOTE, 0, 1, "a\n\nb"),
+        (QUOTE, 1, 2, "b\n\nc"),
+        (QUOTE, 0, 2, "> a\n>\n> b\n>\n> c"),
+        (QUOTE, 2, 3, "c\n\nz"),
+        (QUOTE, 0, 3, "> a\n>\n> b\n>\n> c\n\nz"),
+        ("> a\n>\n> > b\n> >\n> > c\n", 1, 2, "> b\n>\n> c"),
+        ("- a\n  - b\n  - c\n", 1, 2, "- b\n- c"),
+        ("- a\n  - b\n    - c\n", 1, 2, "- b\n  - c"),
+        ("- a\n\n  b\n\n  c\n", 1, 2, "b\n\nc"),
+        ("- a\n\n  > b\n  >\n  > c\n", 1, 2, "> b\n>\n> c"),
+    ] {
+        let (mut app, _f, id) = with_blocks(page, from, to);
+        press(&mut app, id, "c", Modifiers::CTRL);
+        let copied = clipboard(&app);
+        assert_eq!(copied.text.as_deref(), Some(expected), "blocks {from}..={to} of {page:?}");
+        assert_eq!(copied.html, Some(crate::markdown::html::fragment(expected)));
+        assert_eq!(page_text(&app, id), page);
+    }
+}
+
+#[test]
+fn copying_a_wrapped_line_leaves_out_its_prefixes() {
+    for (page, selected, expected) in [
+        ("> one\n> two\n", "one\n> two", "one\ntwo"),
+        ("- one\n  two\n", "one\n  two", "one\ntwo"),
+        ("> - one\n>   two\n", "one\n>   two", "one\ntwo"),
+        ("one\ntwo\n", "one\ntwo", "one\ntwo"),
+    ] {
+        let (mut app, _f, _, _) = app_with_page(page);
+        let id = open_with_f1(&mut app);
+        select(&mut app, id, selected);
+        press(&mut app, id, "c", Modifiers::CTRL);
+        assert_eq!(clipboard(&app).text.as_deref(), Some(expected), "{page:?}");
+    }
+}
+
+/// The text of the text editor of the active region.
+fn shown(app: &App, id: window::Id) -> String {
+    app.editors[&id].page.active().and_then(|a| a.content()).map(|c| c.text()).unwrap_or_default()
+}
+
+#[test]
+fn math_and_html_blocks_in_containers_are_edited_without_prefixes() {
+    for (page, after, body, expected) in [
+        ("> $$\n> x\n> $$\n", "x", "$$\nx\n$$", "> $$\n> x\n> y\n> $$\n"),
+        ("> <div>\n> x\n> </div>\n", "x", "<div>\nx\n</div>", "> <div>\n> x\n> y\n> </div>\n"),
+        ("- a\n\n  $$\n  x\n  $$\n", "x", "$$\nx\n$$", "- a\n\n  $$\n  x\n  y\n  $$\n"),
+        ("$$\nx\n$$\n", "x", "$$\nx\n$$", "$$\nx\ny\n$$\n"),
+    ] {
+        let (mut app, _f, _, _) = app_with_page(page);
+        let id = open_with_f1(&mut app);
+        click_after(&mut app, id, after);
+        assert_eq!(shown(&app, id), body, "{page:?}");
+        pasted(&mut app, id, "\ny", None, false);
+        assert_eq!(page_text(&app, id), expected, "{page:?}");
+        assert_eq!(shown(&app, id), body.replace('x', "x\ny"), "{page:?}");
+        // What is selected in it is copied without the prefixes too.
+        press(&mut app, id, "a", Modifiers::CTRL);
+        editor(&mut app, id, EditorMsg::Action(Action::SelectAll));
+        press(&mut app, id, "c", Modifiers::CTRL);
+        assert_eq!(clipboard(&app).text, Some(body.replace('x', "x\ny")), "{page:?}");
+    }
+}
+
+#[test]
+fn several_lines_pasted_into_a_paragraph_emptied_in_a_quote_stay_in_it() {
+    let (mut app, _f, _, _) = app_with_page("> a\n>\n> b\n>\n> c\n");
+    let id = open_with_f1(&mut app);
+    select(&mut app, id, "b");
+    editor(&mut app, id, EditorMsg::Bind(Bind::Delete));
+    pasted(&mut app, id, "x\n\ny", None, false);
+    assert_eq!(page_text(&app, id), "> a\n>\n> x\n>\n> y\n>\n> c\n");
+}
