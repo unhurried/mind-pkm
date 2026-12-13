@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.39.3](https://github.com/unhurried/mind-pkm/compare/v0.39.2...v0.39.3) (2026-12-13)
+
+### Bug Fixes
+
+* fix(editor): paste block elements as blocks of their own ([bd1cb1c](https://github.com/unhurried/mind-pkm/commit/bd1cb1c))
+
 ## [0.39.2](https://github.com/unhurried/mind-pkm/compare/v0.39.1...v0.39.2) (2026-12-13)
 
 ### Bug Fixes
