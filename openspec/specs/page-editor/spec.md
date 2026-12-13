@@ -867,18 +867,30 @@ The Paragraph menu SHALL offer Move Item Up (Ctrl+Up) and Move Item Down (Ctrl+D
 - **THEN** the page is `- b` / `- a`
 
 ### Requirement: Deleting displayed empty paragraphs
-With the caret in a displayed empty paragraph backed by Markdown source, Backspace and Delete SHALL remove exactly one Markdown blank line for that row, preserving the adjacent blocks and their required separators. Backspace SHALL prefer the preceding block end and Delete the following block start. When that block is absent, either key SHALL use the other block or a valid editing position in a page with only blank rows. Each deletion SHALL be one undoable edit.
+With the caret in a displayed empty paragraph backed by Markdown source, Backspace and Delete SHALL remove exactly one Markdown blank line for that row, preserving the adjacent blocks and their required separators. The caret SHALL move to the empty row above (Backspace) or below (Delete) between the same blocks, else to the preceding block end (Backspace) or following block start (Delete), or the other if that block is absent. Each deletion SHALL be one undoable edit.
 
 #### Scenario: Empty paragraph between two paragraphs
 
-- **WHEN** the source contains three blank lines between the paragraphs `one` and `two` and the user clicks the displayed empty paragraph and presses Delete
-- **THEN** two blank source lines remain, the paragraphs remain distinct, and the caret is at the start of `two`
+- **WHEN** the source contains two blank lines between the paragraphs `one` and `two` and the user clicks the displayed empty paragraph and presses Delete
+- **THEN** one blank source line remains, the paragraphs remain distinct, and the caret is at the start of `two`
 - **AND** Undo restores the deleted empty paragraph and its caret position
+
+#### Scenario: Backspace through consecutive empty paragraphs
+
+- **WHEN** the source contains four blank lines between `one` and `two`, the caret is in the lowest of the three displayed empty paragraphs and Backspace is pressed three times
+- **THEN** each press removes one empty paragraph, the caret moving to the one above and after the last to the end of `one`
+- **AND** the text of `one` is unchanged
+
+#### Scenario: Delete through consecutive empty paragraphs
+
+- **WHEN** the source contains four blank lines between `one` and `two`, the caret is in the highest of the three displayed empty paragraphs and Delete is pressed three times
+- **THEN** each press removes one empty paragraph, the caret moving to the one below and after the last to the start of `two`
+- **AND** the text of `two` is unchanged
 
 #### Scenario: Several empty paragraphs above a heading
 
 - **WHEN** the user moves the caret from a heading into the closest of two empty paragraphs at the start of a page and presses Backspace
-- **THEN** one empty paragraph remains and the caret is at the start of the heading text
+- **THEN** one empty paragraph remains and the caret is in it
 
 #### Scenario: Empty paragraph in a container
 

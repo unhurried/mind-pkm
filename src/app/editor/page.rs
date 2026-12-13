@@ -1510,13 +1510,23 @@ impl Page {
         true
     }
 
-    /// Removes one editable source line and keeps the neighboring blocks.
+    /// Removes one editable source line and keeps the neighboring blocks. The
+    /// cursor goes to the blank row above (Backspace) or below (Delete), else
+    /// to the block there.
     pub fn delete_blank_paragraph(&mut self, forward: bool) -> bool {
         let Some(blank) = self.active_blank_line() else { return false };
         let range = blank.range.clone();
+        let rows = self.blank_lines();
+        let index = rows.partition_point(|line| line.at < blank.at);
+        let beside = if forward { rows.get(index + 1) } else { index.checked_sub(1).map(|i| &rows[i]) };
+        // A row below moves up by the removed length.
+        let row = beside
+            .filter(|row| row.before == blank.before)
+            .map(|row| if forward { row.at - range.len() } else { row.at });
         let previous = blank.before.checked_sub(1).map(|i| self.doc.blocks[i].range.end);
         let next = self.doc.blocks.get(blank.before).map(|b| b.range.start - range.len());
-        let at = if forward { next.or(previous) } else { previous.or(next) }
+        let at = row
+            .or(if forward { next.or(previous) } else { previous.or(next) })
             .unwrap_or(range.start.min(self.text.len() - range.len()));
         self.set_text(edit::splice(&self.text, range, ""), Sel::caret(at));
         true

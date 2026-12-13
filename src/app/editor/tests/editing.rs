@@ -822,7 +822,6 @@ fn deleting_a_displayed_empty_paragraph_preserves_the_block_separator() {
 
     for (source, expected, previous, next) in [
         ("one\n\n\ntwo\n", "one\n\ntwo\n", "one", "two"),
-        ("one\n\n\n\ntwo\n", "one\n\n\ntwo\n", "one", "two"),
         ("# Plan\n\n\nAfter\n", "# Plan\n\nAfter\n", "Plan", "After"),
         ("> # Plan\n>\n\nAfter\n", "> # Plan\n\nAfter\n", "Plan", "After"),
         ("> one\n>\n> \t\n> two\n", "> one\n>\n> two\n", "one", "two"),
@@ -856,7 +855,7 @@ fn deleting_a_displayed_empty_paragraph_preserves_the_block_separator() {
             assert_eq!(page.text(), expected);
             assert_eq!(page.sel().head, caret);
             let remaining = entries(page).iter().filter(|entry| matches!(entry.shown, Shown::Blank { .. })).count();
-            assert_eq!(remaining, usize::from(expected == "one\n\n\ntwo\n"));
+            assert_eq!(remaining, 0);
 
             editor(&mut app, id, EditorMsg::Command(EditorCommand::Save));
             let reopened = Page::open(&path).unwrap();
@@ -879,6 +878,55 @@ fn deleting_a_displayed_empty_paragraph_preserves_the_block_separator() {
 }
 
 #[test]
+fn repeated_deletion_takes_consecutive_blank_rows_one_by_one() {
+    // The end of the block above the rows, and the text the block below starts with.
+    for (source, above, below) in [
+        ("one\n\n\n\n\ntwo\n", Some("one"), Some("two")),
+        ("- a\n- b\n\n\n\n\ntwo\n", Some("- a\n- b"), Some("two")),
+        ("* Item\n\n\n\n\n  Paragraph\n", Some("* Item"), Some("Paragraph")),
+        ("> a\n>\n>\n>\n>\n> b\n", Some("> a"), Some("b")),
+        ("> a\n>\n>\n>\n\n\nafter\n", Some("> a"), Some("after")),
+        ("```\ncode\n```\n\n\n\n\ntwo\n", Some("```\ncode"), Some("two")),
+        ("| h |\n| - |\n| c |\n\n\n\n\ntwo\n", Some("| h |\n| - |\n| c"), Some("two")),
+        ("---\n\n\n\n\ntwo\n", Some("---"), Some("two")),
+        ("one\n\n\n\n\n", Some("one"), None),
+        ("\n\n\n\ntwo\n", None, Some("two")),
+    ] {
+        for key in [Bind::Backspace, Bind::Delete] {
+            let (mut app, _f, _, _) = app_with_page(source);
+            let id = open_with_f1(&mut app);
+            let page = &app.editors[&id].page;
+            let blocks = |page: &super::super::page::Page| {
+                (0..page.doc().blocks.len()).map(|i| page.doc().source(i).to_string()).collect::<Vec<_>>()
+            };
+            let original = blocks(page);
+            let rows: Vec<_> = page.blank_lines().iter().map(|line| line.at).collect();
+            assert!(rows.len() > 1, "{source:?}");
+            let up = key == Bind::Backspace;
+            editor(&mut app, id, EditorMsg::PressedAt(if up { rows[rows.len() - 1] } else { rows[0] }));
+
+            for left in (0..rows.len()).rev() {
+                bind(&mut app, id, key.clone());
+                let page = &app.editors[&id].page;
+                assert_eq!(page.blank_lines().len(), left, "{source:?} {key:?}");
+                assert_eq!(blocks(page), original, "{source:?} {key:?}");
+                if left > 0 {
+                    // The row above, or the one below, which took the deleted one's place.
+                    assert!(page.pending().is_some(), "{source:?} {key:?}");
+                    assert_eq!(page.sel().head, if up { rows[left - 1] } else { rows[0] }, "{source:?} {key:?}");
+                }
+            }
+
+            let page = &app.editors[&id].page;
+            let end = above.map(str::len);
+            let start = below.map(|text| page.text().find(text).unwrap());
+            let caret = if up { end.or(start) } else { start.or(end) };
+            assert_eq!(Some(page.sel().head), caret, "{source:?} {key:?}");
+        }
+    }
+}
+
+#[test]
 fn deleting_one_of_several_leading_empty_paragraphs_survives_reopening() {
     use super::super::column::{Shown, entries};
     use super::super::page::Page;
@@ -891,7 +939,7 @@ fn deleting_one_of_several_leading_empty_paragraphs_survives_reopening() {
     assert_eq!(app.editors[&id].page.sel().head, 5);
     bind(&mut app, id, Bind::Backspace);
     assert_eq!(page_text(&app, id), "\n \t\n\n## Plan\n");
-    assert_eq!(app.editors[&id].page.sel().head, 8);
+    assert_eq!(app.editors[&id].page.sel().head, 4);
     editor(&mut app, id, EditorMsg::Command(EditorCommand::Save));
 
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "\u{feff}\r\n \t\r\n\r\n## Plan\r\n");
