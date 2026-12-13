@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.39.5](https://github.com/unhurried/mind-pkm/compare/v0.39.4...v0.39.5) (2026-12-13)
+
+### Bug Fixes
+
+* fix(editor): remove one blank row at a time with Backspace and Delete at block edges ([a458972](https://github.com/unhurried/mind-pkm/commit/a458972))
+
 ## [0.39.4](https://github.com/unhurried/mind-pkm/compare/v0.39.3...v0.39.4) (2026-12-13)
 
 ### Bug Fixes
