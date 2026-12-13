@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.39.2](https://github.com/unhurried/mind-pkm/compare/v0.39.1...v0.39.2) (2026-12-13)
+
+### Bug Fixes
+
+* fix(editor): keep quotes and list items when pasting, deleting and copying ([26e9985](https://github.com/unhurried/mind-pkm/commit/26e9985))
+
 ## [0.39.1](https://github.com/unhurried/mind-pkm/compare/v0.39.0...v0.39.1) (2026-12-12)
 
 ### Bug Fixes
