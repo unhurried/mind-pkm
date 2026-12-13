@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.39.6](https://github.com/unhurried/mind-pkm/compare/v0.39.5...v0.39.6) (2026-12-13)
+
+### Bug Fixes
+
+* fix(editor): remove a rule with Backspace and keep a math block's $$ like code fences ([398b1c8](https://github.com/unhurried/mind-pkm/commit/398b1c8))
+
 ## [0.39.5](https://github.com/unhurried/mind-pkm/compare/v0.39.4...v0.39.5) (2026-12-13)
 
 ### Bug Fixes
