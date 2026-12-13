@@ -927,6 +927,84 @@ fn repeated_deletion_takes_consecutive_blank_rows_one_by_one() {
 }
 
 #[test]
+fn backspace_and_delete_at_block_edges_take_blank_rows_one_by_one() {
+    // The text ending the block above the rows (Delete at its end) and the
+    // text starting the block below (Backspace at its start).
+    for (source, above, below) in [
+        ("one\n\n\n\n\ntwo\n", Some("one"), Some("two")),
+        ("> a\n>\n>\n>\n> b\n", Some("a"), Some("b")),
+        ("> a\n>\n>\n\n\nafter\n", Some("a"), Some("after")),
+        ("* Item\n\n\n\n  Paragraph\n", Some("Item"), Some("Paragraph")),
+        ("- a\n- b\n\n\n\ntwo\n", Some("b"), Some("two")),
+        ("```\ncode\n```\n\n\n\ntwo\n", Some("code"), Some("two")),
+        ("| h |\n| - |\n| c |\n\n\n\ntwo\n", None, Some("two")),
+        ("---\n\n\n\ntwo\n", Some("---"), Some("two")),
+        ("## Plan\n\n\n\ntwo\n", Some("Plan"), Some("two")),
+        ("one\n\n\n\n", Some("one"), None),
+        ("\n\n\ntwo\n", None, Some("two")),
+    ] {
+        for (key, edge) in [(Bind::Backspace, below), (Bind::Delete, above)] {
+            let Some(edge) = edge else { continue };
+            let (mut app, _f, _, _) = app_with_page(source);
+            let id = open_with_f1(&mut app);
+            let blocks = |page: &super::super::page::Page| {
+                (0..page.doc().blocks.len()).map(|i| page.doc().source(i).to_string()).collect::<Vec<_>>()
+            };
+            let original = blocks(&app.editors[&id].page);
+            let rows = app.editors[&id].page.blank_lines().len();
+            assert!(rows > 1, "{source:?}");
+            let up = key == Bind::Backspace;
+            if up {
+                editor(&mut app, id, EditorMsg::PressedAt(source.find(edge).unwrap()));
+            } else {
+                click_after(&mut app, id, edge);
+            }
+            for left in (0..rows).rev() {
+                bind(&mut app, id, key.clone());
+                let page = &app.editors[&id].page;
+                assert_eq!(page.blank_lines().len(), left, "{source:?} {key:?} -> {:?}", page.text());
+                assert_eq!(blocks(page), original, "{source:?} {key:?}");
+                let at = page.text().find(edge).unwrap();
+                assert_eq!(page.sel().head, if up { at } else { at + edge.len() }, "{source:?} {key:?}");
+                assert!(page.pending().is_none(), "{source:?} {key:?}");
+            }
+        }
+    }
+
+    // The caret stays in the block: typing goes there, and Undo takes back one row.
+    let (mut app, _f, _, _) = app_with_page("one\n\n\n\n\ntwo\n");
+    let id = open_with_f1(&mut app);
+    editor(&mut app, id, EditorMsg::PressedAt("one\n\n\n\n\n".len()));
+    bind(&mut app, id, Bind::Backspace);
+    type_keys(&mut app, id, "x");
+    assert_eq!(page_text(&app, id), "one\n\n\n\nxtwo\n");
+    editor(&mut app, id, EditorMsg::Command(EditorCommand::Undo));
+    editor(&mut app, id, EditorMsg::Command(EditorCommand::Undo));
+    assert_eq!(page_text(&app, id), "one\n\n\n\n\ntwo\n");
+    // With the rows gone, the paragraphs join.
+    for _ in 0..4 {
+        bind(&mut app, id, Bind::Backspace);
+    }
+    assert_eq!(page_text(&app, id), "onetwo\n");
+
+    let (mut app, _f, _, _) = app_with_page("one\n\n\n\n\ntwo\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "one");
+    bind(&mut app, id, Bind::Delete);
+    assert_eq!(page_text(&app, id), "one\n\n\n\ntwo\n");
+    editor(&mut app, id, EditorMsg::Command(EditorCommand::Undo));
+    assert_eq!(page_text(&app, id), "one\n\n\n\n\ntwo\n");
+    assert_eq!(app.editors[&id].page.sel().head, 3);
+
+    // A heading's marker goes before any row.
+    let (mut app, _f, _, _) = app_with_page("\n\n\n## Plan\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "## ");
+    bind(&mut app, id, Bind::Backspace);
+    assert_eq!(page_text(&app, id), "\n\n\nPlan\n");
+}
+
+#[test]
 fn deleting_one_of_several_leading_empty_paragraphs_survives_reopening() {
     use super::super::column::{Shown, entries};
     use super::super::page::Page;

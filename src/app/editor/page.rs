@@ -1439,7 +1439,29 @@ impl Page {
 
     /// Moves to a blank source row before reaching the next block.
     pub fn enter_blank_paragraph(&mut self, after: bool, stay_inside: bool) -> bool {
-        let Some(active) = &self.active else { return false };
+        let Some(at) = self.blank_row_beside(after, stay_inside).map(|row| row.at) else { return false };
+        self.place(Sel::caret(at));
+        true
+    }
+
+    /// Backspace at the start (Delete at the end) of the active block: removes
+    /// the nearest blank row above (below) it, the cursor staying in the block.
+    pub fn delete_blank_row_beside(&mut self, after: bool) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        let Some(range) = self.blank_row_beside(after, false).map(|row| row.range.clone()) else { return false };
+        let head = self.sel.head;
+        let head = if head > range.start { head - range.len() } else { head };
+        self.set_text(edit::splice(&self.text, range, ""), Sel::caret(head));
+        true
+    }
+
+    /// The shown blank row next to the active region, before reaching the
+    /// block before / after it (inside the active block's containers when
+    /// `stay_inside`).
+    fn blank_row_beside(&self, after: bool, stay_inside: bool) -> Option<&BlankLine> {
+        let active = self.active.as_ref()?;
         let index = self.blank_lines().partition_point(|line| line.at < active.region.start);
         let edge = if after { active.region.end } else { active.region.start };
         let row = if after {
@@ -1450,14 +1472,10 @@ impl Page {
             self.blank_lines()[..index].iter().rev().find(|line| self.shows_blank_line(line))
         };
         let target = self.neighbor(after).map(|i| &self.doc.blocks[i]);
-        let Some(row) = row.filter(|r| {
+        row.filter(|r| {
             (!stay_inside || self.active_block().is_some_and(|i| r.outer.starts_with(&self.doc.blocks[i].outer)))
                 && target.is_none_or(|block| if after { r.at < block.range.start } else { r.at > block.range.end })
-        }) else {
-            return false;
-        };
-        self.place(Sel::caret(row.at));
-        true
+        })
     }
 
     /// Handles Enter in editable whitespace and next to rendered text.

@@ -244,22 +244,32 @@ impl Editor {
                     }
                     return self.focus();
                 }
+                // Where Backspace would leave the block, blank rows above it go one by one first.
+                let leaves = |e: &Option<edit::Edited>| e.as_ref().is_none_or(|e| e.sel.head < region.start);
                 let code = self.page.active().and_then(|a| a.code());
                 if let Some(code) = code.filter(|c| sel.is_empty() && c.to_body(sel.head) == 0) {
                     // At the start of the code: an empty block goes, else to the block before.
                     if code.text().is_empty() {
                         self.page.remove_empty_code();
-                    } else if let Some(e) = edit::backspace_nested(&text, doc, region.clone(), region.start) {
+                    } else if !self.page.delete_blank_row_beside(false)
+                        && let Some(e) = edit::backspace_nested(&text, self.page.doc(), region.clone(), region.start)
+                    {
                         self.page.apply(e);
                     }
                 } else if !sel.is_empty() {
                     self.page.perform(Action::Edit(Edit::Backspace));
                 } else if let Some(e) = prefs.auto_pair.then(|| format::pair_backspace(&text, sel.head)).flatten() {
                     self.page.apply(e);
-                } else if let Some(e) = edit::backspace_nested(&text, doc, region, sel.head) {
-                    self.page.apply(e);
                 } else {
-                    self.page.perform(Action::Edit(Edit::Backspace));
+                    let e = edit::backspace_nested(&text, doc, region.clone(), sel.head);
+                    let at_start = e.is_some() || self.page.at_edge(false);
+                    if at_start && leaves(&e) && self.page.delete_blank_row_beside(false) {
+                        return self.focus();
+                    }
+                    match e {
+                        Some(e) => self.page.apply(e),
+                        None => self.page.perform(Action::Edit(Edit::Backspace)),
+                    }
                 }
             }
             Bind::Delete => {
@@ -274,6 +284,11 @@ impl Editor {
                     }
                     return self.focus();
                 }
+                // At the end of the block, blank rows below it go one by one first.
+                if self.page.at_edge(true) && self.page.delete_blank_row_beside(true) {
+                    return self.focus();
+                }
+                let doc = self.page.doc();
                 let delete = |t: &str, d: &crate::markdown::Document, r, s: Sel| edit::delete(t, d, r, s.head);
                 match (sel.is_empty()).then(|| edit::nested(&text, doc, region, sel, delete)).flatten() {
                     Some(e) => self.page.apply(e),
