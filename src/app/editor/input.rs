@@ -247,7 +247,20 @@ impl Editor {
                 // Where Backspace would leave the block, blank rows above it go one by one first.
                 let leaves = |e: &Option<edit::Edited>| e.as_ref().is_none_or(|e| e.sel.head < region.start);
                 let code = self.page.active().and_then(|a| a.code());
-                if let Some(code) = code.filter(|c| sel.is_empty() && c.to_body(sel.head) == 0) {
+                // A math block's `$$` stay, like a code block's fences.
+                let formula =
+                    self.page.math_formula().filter(|f| sel.is_empty() && !(f.start + 1..=f.end).contains(&sel.head));
+                if let Some(f) = formula.as_ref().filter(|f| sel.head > f.end) {
+                    self.page.place(Sel::caret(f.end));
+                } else if let Some(f) = formula {
+                    if f.is_empty() {
+                        self.page.remove_empty_code();
+                    } else if !self.page.delete_blank_row_beside(false)
+                        && let Some(e) = edit::backspace_nested(&text, self.page.doc(), region.clone(), region.start)
+                    {
+                        self.page.apply(e);
+                    }
+                } else if let Some(code) = code.filter(|c| sel.is_empty() && c.to_body(sel.head) == 0) {
                     // At the start of the code: an empty block goes, else to the block before.
                     if code.text().is_empty() {
                         self.page.remove_empty_code();
@@ -267,7 +280,13 @@ impl Editor {
                         return self.focus();
                     }
                     match e {
-                        Some(e) => self.page.apply(e),
+                        Some(e) => {
+                            self.page.apply(e);
+                            // Into a math block from below: to the end of its formula.
+                            if let Some(f) = self.page.math_formula().filter(|f| self.page.sel().head > f.end) {
+                                self.page.place(Sel::caret(f.end));
+                            }
+                        }
                         None => self.page.perform(Action::Edit(Edit::Backspace)),
                     }
                 }
@@ -281,6 +300,15 @@ impl Editor {
                     self.page.deactivate();
                     if let Some(b) = after {
                         self.page.enter_block(b, true, None);
+                    }
+                    return self.focus();
+                }
+                // At the end of a math block's formula, or before it, only blank rows below go.
+                if let Some(f) =
+                    self.page.math_formula().filter(|f| sel.is_empty() && !(f.start..f.end).contains(&sel.head))
+                {
+                    if sel.head >= f.end {
+                        self.page.delete_blank_row_beside(true);
                     }
                     return self.focus();
                 }

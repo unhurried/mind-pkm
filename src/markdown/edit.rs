@@ -1170,9 +1170,28 @@ pub fn backspace(text: &str, doc: &Document, region: Range<usize>, c: usize) -> 
     let kind = region_kind(doc, text, &region);
     if prev.kind.is_text() && kind.is_text() {
         Some(join_text_blocks(text, doc, prev.range.clone(), region))
+    } else if prev.kind == BlockKind::ThematicBreak {
+        // The rule goes with the lines up to the block; a blank line stays
+        // after a block above it.
+        let start = line_range(text, prev.range.start).start;
+        let blank_before = start == 0 || text[line_range(text, start - 1)].trim().is_empty();
+        let insert = if blank_before { "" } else { "\n" };
+        let end = line_range(text, region.start).start;
+        Some(Edited::new(splice(text, start..end, insert), start + insert.len() + (c - end)))
     } else {
         Some(Edited::new(text.to_string(), prev.range.end))
     }
+}
+
+/// The formula in the source `src` of a math block (without the prefixes
+/// of containers): between its first and last `$$`, without the line
+/// breaks right inside them. An empty one is at the start of the closing line.
+pub fn math_formula(src: &str) -> Range<usize> {
+    let open = src.find("$$").map_or(0, |i| i + 2);
+    let close = src.rfind("$$").filter(|&i| i >= open).unwrap_or(src.len());
+    let start = if src[open..close].starts_with('\n') { open + 1 } else { open };
+    let end = if close > start && src[..close].ends_with('\n') { close - 1 } else { close };
+    start..end.max(start)
 }
 
 /// Joins at the end of the first block's text. Heading suffixes belong
@@ -2035,8 +2054,9 @@ mod tests {
     fn backspace_joins_blocks() {
         assert_eq!(backspace_at("one\n\n‸two").as_deref(), Some("one‸two"));
         assert_eq!(backspace_at("- a\n‸- b").as_deref(), Some("- a‸b"));
-        // Into a non-text block: only the cursor moves.
-        assert_eq!(backspace_at("a\n\n---\n\n‸b").as_deref(), Some("a\n\n---‸\n\nb"));
+        // A rule before goes.
+        assert_eq!(backspace_at("a\n\n---\n\n‸b").as_deref(), Some("a\n\n‸b"));
+        // Into another non-text block: only the cursor moves.
         assert_eq!(backspace_at("```\nx\n```\n\n‸b").as_deref(), Some("```\nx\n```‸\n\nb"));
         assert_eq!(backspace_at("‸first"), None);
     }

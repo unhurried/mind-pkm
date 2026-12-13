@@ -1004,6 +1004,97 @@ fn backspace_and_delete_at_block_edges_take_blank_rows_one_by_one() {
     assert_eq!(page_text(&app, id), "\n\n\nPlan\n");
 }
 
+/// The page text with `‸` at the caret.
+fn with_caret(app: &App, id: window::Id) -> String {
+    let page = &app.editors[&id].page;
+    let mut text = page.text().to_string();
+    text.insert(page.sel().head, '‸');
+    text
+}
+
+/// The page after the caret is put at `‸` in `source` and `keys` are pressed, with `‸` at the caret.
+fn after_keys(source: &str, keys: &[Bind]) -> String {
+    let at = source.find('‸').unwrap();
+    let (mut app, _f, _, _) = app_with_page(&source.replacen('‸', "", 1));
+    let id = open_with_f1(&mut app);
+    editor(&mut app, id, EditorMsg::PressedAt(at));
+    for key in keys {
+        bind(&mut app, id, key.clone());
+    }
+    with_caret(&app, id)
+}
+
+#[test]
+fn backspace_after_a_rule_removes_it() {
+    for (source, expected) in [
+        ("one\n\n---\n\n‸two\n", "one\n\n‸two\n"),
+        ("---\n\n‸two\n", "‸two\n"),
+        ("# h\n***\n‸two\n", "# h\n\n‸two\n"),
+        ("> one\n>\n> ---\n>\n> ‸two\n", "> one\n>\n> ‸two\n"),
+        ("---\n\n```\n‸code\n```\n", "```\n‸code\n```\n"),
+    ] {
+        assert_eq!(after_keys(source, &[Bind::Backspace]), expected, "{source:?}");
+    }
+    // Empty rows below the rule go first; Undo brings the rule back.
+    let source = "one\n\n---\n\n\n‸two\n";
+    assert_eq!(after_keys(source, &[Bind::Backspace]), "one\n\n---\n\n‸two\n");
+    assert_eq!(after_keys(source, &[Bind::Backspace, Bind::Backspace]), "one\n\n‸two\n");
+    let (mut app, _f, _, _) = app_with_page("one\n\n---\n\ntwo\n");
+    let id = open_with_f1(&mut app);
+    editor(&mut app, id, EditorMsg::PressedAt("one\n\n---\n\n".len()));
+    bind(&mut app, id, Bind::Backspace);
+    editor(&mut app, id, EditorMsg::Command(EditorCommand::Undo));
+    assert_eq!(page_text(&app, id), "one\n\n---\n\ntwo\n");
+}
+
+#[test]
+fn backspace_and_delete_next_to_code_like_blocks_tables_and_footnotes() {
+    for (next, end) in
+        [("```\ncode\n```", "code"), ("| h |\n| - |\n| c |", "c"), ("[^1]: note", "note"), ("$$\nx\n$$", "x")]
+    {
+        // Delete before the block does nothing.
+        let source = format!("one‸\n\n{next}\n");
+        assert_eq!(after_keys(&source, &[Bind::Delete]), source, "{next:?}");
+        // Backspace after it goes to the end of its content, where Delete does nothing.
+        let source = format!("{next}\n\n‸two\n");
+        let expected = format!("{next}\n\ntwo\n").replacen(end, &format!("{end}‸"), 1);
+        assert_eq!(after_keys(&source, &[Bind::Backspace]), expected, "{next:?}");
+        assert_eq!(after_keys(&source, &[Bind::Backspace, Bind::Delete]), expected, "{next:?}");
+    }
+}
+
+#[test]
+fn backspace_and_delete_keep_the_fences_of_a_math_block() {
+    // From below: into the formula, then its text, then the empty block goes.
+    let source = "$$\nx\n$$\n\n‸two\n";
+    assert_eq!(after_keys(source, &[Bind::Backspace, Bind::Backspace]), "$$\n‸\n$$\n\ntwo\n");
+    let (mut app, _f, _, _) = app_with_page("$$\nx\n$$\n\ntwo\n");
+    let id = open_with_f1(&mut app);
+    editor(&mut app, id, EditorMsg::PressedAt("$$\nx\n$$\n\n".len()));
+    for _ in 0..3 {
+        bind(&mut app, id, Bind::Backspace);
+    }
+    assert!(app.editors[&id].page.pending().is_some());
+    type_keys(&mut app, id, "y");
+    assert_eq!(page_text(&app, id), "y\n\ntwo\n");
+    for (source, expected) in [
+        ("$$x$$\n\n‸two\n", "$$x‸$$\n\ntwo\n"),
+        ("> $$\n> x\n> $$\n>\n> ‸two\n", "> $$\n> x‸\n> $$\n>\n> two\n"),
+        // At the start of a formula with text: to the block before.
+        ("one\n\n$$\n‸x\n$$\n", "one‸\n\n$$\nx\n$$\n"),
+        ("one\n\n$$‸\nx\n$$\n", "one‸\n\n$$\nx\n$$\n"),
+        // On the closing `$$`: to the end of the formula.
+        ("$$\nx\n$$‸\n", "$$\nx‸\n$$\n"),
+        ("$$\nx\n$‸$\n", "$$\nx‸\n$$\n"),
+    ] {
+        assert_eq!(after_keys(source, &[Bind::Backspace]), expected, "{source:?}");
+    }
+    // Delete at the end of the formula, or before it, does nothing.
+    for source in ["$$\nx‸\n$$\n\ntwo\n", "$$\nx\n$$‸\n\ntwo\n", "$$‸\nx\n$$\n", "$‸$\nx\n$$\n"] {
+        assert_eq!(after_keys(source, &[Bind::Delete]), source, "{source:?}");
+    }
+}
+
 #[test]
 fn deleting_one_of_several_leading_empty_paragraphs_survives_reopening() {
     use super::super::column::{Shown, entries};

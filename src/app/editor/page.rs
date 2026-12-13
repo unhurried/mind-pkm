@@ -1146,10 +1146,18 @@ impl Page {
         self.set_text(text, sel);
     }
 
-    /// The code block being edited, holding no code, replaced by a new paragraph.
+    /// The formula of the math block being edited (see `edit::math_formula`), in page offsets.
+    pub fn math_formula(&self) -> Option<Range<usize>> {
+        let body = self.active.as_ref().filter(|a| a.kind == BlockKind::Math)?.source_body()?;
+        let formula = edit::math_formula(body.text());
+        Some(body.to_page(formula.start)..body.to_page(formula.end))
+    }
+
+    /// The code block, or math block, being edited, holding no code (formula),
+    /// replaced by a new paragraph.
     pub fn remove_empty_code(&mut self) {
         let Some(a) = &self.active else { return };
-        if !a.code().is_some_and(|c| c.text().is_empty()) {
+        if !a.code().is_some_and(|c| c.text().is_empty()) && !self.math_formula().is_some_and(|f| f.is_empty()) {
             return;
         }
         let start = edit::line_range(&self.text, a.region.start).start;
