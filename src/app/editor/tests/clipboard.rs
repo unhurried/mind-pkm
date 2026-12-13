@@ -431,3 +431,97 @@ fn several_lines_pasted_into_a_paragraph_emptied_in_a_quote_stay_in_it() {
     pasted(&mut app, id, "x\n\ny", None, false);
     assert_eq!(page_text(&app, id), "> a\n>\n> x\n>\n> y\n>\n> c\n");
 }
+
+#[test]
+fn pasted_block_elements_are_blocks_of_their_own() {
+    let list = "- i1\n- i2";
+    let code = "```\nk\n\nm\n```";
+    for (page, after, clip, expected) in [
+        ("ac\n", "a", list, "a\n\n- i1\n- i2\n\nc\n"),
+        ("a\n", "a", list, "a\n\n- i1\n- i2\n"),
+        ("> ac\n", "a", "- i", "> a\n>\n> - i\n>\n> c\n"),
+        // A paragraph first or last joins the text on its side.
+        ("ac\n", "a", "# H\n\nbody", "a\n\n# H\n\nbodyc\n"),
+        ("ac\n", "a", "x\n\n- i", "ax\n\n- i\n\nc\n"),
+        ("# ac\n", "a", "- x", "# a\n\n- x\n\nc\n"),
+        ("# abc\n", "# ", "- x", "- x\n\n# abc\n"),
+        ("> a\n", "a", "> q", "> a\n>\n> > q\n"),
+        ("a\n", "a", "---", "a\n\n---\n"),
+        // What follows on the next line stays apart too.
+        ("# T\nbody\n", "T", "- x", "# T\n\n- x\n\nbody\n"),
+        // At the end of a line of a wrapped paragraph.
+        ("> a\n> b\n", "a", "- x", "> a\n>\n> - x\n>\n> b\n"),
+        // In a list item, other blocks go inside it.
+        ("- ac\n", "a", code, "- a\n  ```\n  k\n\n  m\n  ```\n  c\n"),
+        ("- a\n\n  bd\n", "b", "- x", "- a\n\n  b\n\n  - x\n\n  d\n"),
+        // Text that only looks like a marker.
+        ("ac\n", "a", "-", "a-c\n"),
+        ("ac\n", "a", "#", "a#c\n"),
+        ("ac\n", "a", "1984. A year", "a1984. A yearc\n"),
+    ] {
+        assert_eq!(paste_after(page, after, clip), expected, "{clip:?} after {after:?} in {page:?}");
+    }
+}
+
+#[test]
+fn list_items_pasted_into_a_list_item_join_its_list() {
+    let items = "- x\n- y";
+    for (page, after, clip, expected) in [
+        ("- a\n", "a", items, "- a\n- x\n- y\n"),
+        ("- ac\n", "a", "- x", "- a\n- x\n- c\n"),
+        ("- abc\n", "- ", "- x", "- x\n- abc\n"),
+        ("- [x] ac\n", "a", "- x", "- [x] a\n- x\n- [x] c\n"),
+        ("- p\n  - a\n", "- a", items, "- p\n  - a\n  - x\n  - y\n"),
+        // Before the nested items, as nested items.
+        ("- a\n  - c\n", "a", "- x", "- a\n  - x\n  - c\n"),
+        // Their own nesting stays.
+        ("- a\n", "a", "  - x\n    - y", "- a\n- x\n  - y\n"),
+        ("> - a\n", "a", items, "> - a\n> - x\n> - y\n"),
+        // A single ordered line other than 1 is text.
+        ("1. ac\n", "a", "2. x", "1. a2. xc\n"),
+    ] {
+        assert_eq!(paste_after(page, after, clip), expected, "{clip:?} after {after:?} in {page:?}");
+    }
+}
+
+#[test]
+fn list_items_pasted_into_an_empty_item_replace_it() {
+    let (mut app, _f, _, _) = app_with_page("- a\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "a");
+    editor(&mut app, id, EditorMsg::Bind(Bind::Enter));
+    pasted(&mut app, id, "- x\n- y", None, false);
+    assert_eq!(page_text(&app, id), "- a\n- x\n- y\n");
+    // One undo takes the paste back.
+    press(&mut app, id, "z", Modifiers::CTRL);
+    assert_eq!(page_text(&app, id), "- a\n- \n");
+}
+
+#[test]
+fn a_selection_is_replaced_by_pasted_blocks_and_plain_paste_stays_inline() {
+    let (mut app, _f, _, _) = app_with_page("aXc\n");
+    let id = open_with_f1(&mut app);
+    select(&mut app, id, "X");
+    pasted(&mut app, id, "- i", None, false);
+    assert_eq!(page_text(&app, id), "a\n\n- i\n\nc\n");
+
+    let (mut app, _f, _, _) = app_with_page("ac\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "a");
+    pasted(&mut app, id, "- i", None, true);
+    assert_eq!(page_text(&app, id), "a- ic\n");
+}
+
+#[test]
+fn pasted_blocks_do_not_cut_off_the_markup_around_the_text() {
+    for (page, after, clip, expected) in [
+        ("**ab**\n", "ab", "- x", "**ab**\n\n- x\n"),
+        ("**ab** c\n", "**", "- x", "- x\n\n**ab** c\n"),
+        ("a [b](u)\n", "[b", "- x", "a [b](u)\n\n- x\n"),
+        ("abc\n===\n", "abc", "- x", "abc\n===\n\n- x\n"),
+        ("# abc #\n", "abc", "- x", "# abc #\n\n- x\n"),
+        ("- **ab**\n", "ab", "- x", "- **ab**\n- x\n"),
+    ] {
+        assert_eq!(paste_after(page, after, clip), expected, "{clip:?} after {after:?} in {page:?}");
+    }
+}

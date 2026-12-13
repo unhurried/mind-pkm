@@ -85,7 +85,18 @@ impl Editor {
                 });
             }
             Paste::Cells(grid) => return self.insert_block(&paste::cells_markdown(&grid), ""),
-            Paste::Text(text) => self.insert_text(&text),
+            Paste::Text(text) => {
+                if plain || self.source.is_some() || self.page.selected_blocks().is_some() {
+                    self.insert_text(&text);
+                } else {
+                    if self.page.active().is_none() {
+                        self.page.place(self.page.sel());
+                    }
+                    if !self.page.paste_blocks(&text) {
+                        self.insert_text(&text);
+                    }
+                }
+            }
             Paste::Nothing => {}
         }
         self.focus()

@@ -4,7 +4,7 @@
 //! it is only a part of, and replacing or deleting whole blocks leaves the
 //! containers around them as they should be.
 
-use super::edit::{Edited, Sel, container_prefix, line_marker, line_range};
+use super::edit::{Edited, MarkerKind, Sel, container_prefix, line_marker, line_range, region_at};
 use super::parse::{BlockKind, ContainerKind, Document, prefix_len};
 use std::ops::Range;
 
@@ -200,6 +200,204 @@ pub fn delete_blocks(doc: &Document, first: usize, last: usize) -> Edited {
     Edited { text: new, sel: Sel::caret(at), pending: None }
 }
 
+/// Whether the first and the last block of Markdown are block elements,
+/// which are not to be joined with a line of text; and whether it starts
+/// with a list item.
+struct Ends {
+    first: bool,
+    last: bool,
+    list: bool,
+}
+
+impl Ends {
+    fn of(markdown: &str) -> Ends {
+        let doc = Document::parse(markdown);
+        let single = !markdown.contains('\n');
+        // As where a paragraph is interrupted: an empty marker is text, and
+        // so is one line numbered other than 1.
+        let bare = single && line_marker(markdown).is_some_and(|m| markdown[m.end..].trim().is_empty());
+        let is_block = |i: usize| {
+            let b = &doc.blocks[i];
+            !bare
+                && (!b.outer.is_empty()
+                    || match &b.kind {
+                        BlockKind::ListItem(item) => !single || item.number.is_none_or(|n| n == 1),
+                        BlockKind::Math => !single,
+                        BlockKind::Code { fenced, .. } => *fenced,
+                        BlockKind::Heading(_)
+                        | BlockKind::ThematicBreak
+                        | BlockKind::Table
+                        | BlockKind::Quote
+                        | BlockKind::FrontMatter => true,
+                        _ => false,
+                    })
+        };
+        let Some(end) = doc.blocks.len().checked_sub(1) else {
+            return Ends { first: false, last: false, list: false };
+        };
+        let first = is_block(0);
+        let list = first && doc.blocks[0].outer.is_empty() && matches!(doc.blocks[0].kind, BlockKind::ListItem(_));
+        Ends { first, last: is_block(end), list }
+    }
+}
+
+/// Markdown without the blank lines around it, and a list without the
+/// indentation all its lines share.
+fn trimmed(markdown: &str) -> String {
+    let start = markdown.len() - markdown.trim_start().len();
+    let start = markdown[..start].rfind('\n').map_or(0, |i| i + 1);
+    let markdown = markdown[start..].trim_end();
+    let first = markdown.split('\n').next().unwrap_or_default();
+    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let listed = line_marker(first).is_some_and(|m| matches!(m.kind, MarkerKind::Bullet(_) | MarkerKind::Ordered(..)));
+    let shared =
+        if listed { markdown.split('\n').filter(|l| !l.trim().is_empty()).map(indent).min().unwrap_or(0) } else { 0 };
+    markdown.split('\n').map(|line| &line[indent(line).min(shared)..]).collect::<Vec<_>>().join("\n")
+}
+
+/// The page with `markdown` pasted at `at` as blocks of their own, apart
+/// from the text around it; list items pasted into a list item join its
+/// list. None when inserting it at `at` as it is does the same.
+pub fn paste_blocks(doc: &Document, at: usize, markdown: &str) -> Option<Edited> {
+    let text = &doc.text;
+    let region = region_at(doc, at)?;
+    let block = doc.blocks.iter().position(|b| b.range.start == region.start)?;
+    let b = &doc.blocks[block];
+    let item = match &b.kind {
+        BlockKind::ListItem(item) => Some(item),
+        BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Footnote(_) => None,
+        _ => return None,
+    };
+    let markdown = trimmed(markdown);
+    let ends = Ends::of(&markdown);
+    if !ends.first && !ends.last {
+        return None;
+    }
+    let outer = doc.outer_kinds(block);
+    let line = line_range(text, b.range.start);
+    let prefix = prefix_len(&text[line.clone()], outer.iter().copied());
+    let rest = &text[line.start + prefix..line.end];
+    let marker = match b.kind {
+        BlockKind::ListItem(_) | BlockKind::Heading(_) => line_marker(rest),
+        _ => None,
+    };
+    let lead = match (&marker, &b.kind) {
+        (Some(m), _) => m.end,
+        (None, BlockKind::Footnote(_)) => rest.find("]:").map_or(0, |i| i + 2),
+        _ => rest.len() - rest.trim_start().len(),
+    };
+    let content = line.start + prefix + lead;
+    let at = at.max(content);
+    let end = b.range.end.max(content);
+    // The end of the block's last line.
+    let line_end = line_range(text, end.min(text.len())).end;
+    let before = !text[content..at].trim().is_empty();
+    let after = at < end && !text[at..end].trim().is_empty();
+    let edited = |new: String, cursor: usize| Some(Edited { text: new, sel: Sel::caret(cursor), pending: None });
+
+    if let (Some(item), Some(m), true) = (item, &marker, ends.list) {
+        // Before the nested items or blocks under it, a nested item.
+        let under = doc.blocks.get(block + 1).is_some_and(|next| {
+            matches!(&next.kind, BlockKind::ListItem(n) if n.depth > item.depth)
+                || next.outer.iter().any(|&c| {
+                    matches!(doc.containers[c].kind, ContainerKind::Item { .. })
+                        && line_range(text, doc.containers[c].range.start).start == line.start
+                })
+        });
+        let column = m.task.as_ref().map_or(m.end, |t| t.start);
+        let indent = if before && !after && under { column } else { m.indent };
+        let lead = format!("{}{}", container_prefix(&outer, false), " ".repeat(indent));
+        let blank = container_prefix(&outer, true);
+        let items = markdown
+            .split('\n')
+            .map(|l| if l.is_empty() { blank.clone() } else { format!("{lead}{l}") })
+            .collect::<Vec<_>>()
+            .join("\n");
+        return match (before, after) {
+            (false, false) => {
+                edited(format!("{}{items}{}", &text[..line.start], &text[line_end..]), line.start + items.len())
+            }
+            (false, true) => {
+                edited(format!("{}{items}\n{}", &text[..line.start], &text[line.start..]), line.start + items.len())
+            }
+            (true, false) => {
+                let head = text[..end].trim_end();
+                edited(format!("{head}\n{items}{}", &text[line_end..]), head.len() + 1 + items.len())
+            }
+            (true, true) => {
+                // The text after the cursor in an item like this one.
+                let head = text[..at].trim_end();
+                let next = format!("{}{}", container_prefix(&outer, false), " ".repeat(m.indent));
+                let marker = &rest[m.indent..m.end];
+                let tail = text[at..].trim_start_matches([' ', '\t']);
+                edited(format!("{head}\n{items}\n{next}{marker}{tail}"), head.len() + 1 + items.len())
+            }
+        };
+    }
+
+    let kinds = line_kinds(doc, block);
+    let blank = container_prefix(&kinds, true);
+    // Text of the next line would join the last block pasted.
+    let next_line = (line_end < text.len()).then(|| &text[line_range(text, line_end + 1)]);
+    let followed = ends.last
+        && !after
+        && next_line.is_some_and(|l| !l[prefix_len(l, outer.iter().copied())..].trim().is_empty())
+        && !doc.blocks.get(block + 1).is_some_and(|b| matches!(b.kind, BlockKind::ListItem(_)));
+
+    // At the start of a heading's text: before the heading.
+    if matches!(b.kind, BlockKind::Heading(_)) && !before && ends.first {
+        let start = line.start + prefix;
+        let pasted = prefixed(&markdown, &outer, false);
+        let cursor = start + pasted.len();
+        let new = if after {
+            let blank = container_prefix(&outer, true);
+            format!("{}{pasted}\n{blank}\n{}", &text[..start], &text[line.start..])
+        } else {
+            format!("{}{pasted}{}", &text[..start], &text[line_end..])
+        };
+        return edited(new, cursor);
+    }
+
+    let apart_before = ends.first && before;
+    let apart_after = ends.last && after;
+    if !apart_before && !apart_after && !followed {
+        return None;
+    }
+    let separator = format!("\n{blank}\n{}", container_prefix(&kinds, false));
+    let mut head = &text[..at];
+    if apart_before {
+        // Without the start of the line, when nothing but it precedes the cursor there.
+        while let Some(i) = head.rfind('\n')
+            && head[i..].chars().all(|c| c == '>' || c.is_whitespace())
+        {
+            head = &head[..i];
+        }
+        head = head.trim_end();
+    }
+    let mut new = head.to_string();
+    if apart_before {
+        new.push_str(&separator);
+    }
+    new.push_str(&prefixed(&markdown, &kinds, false));
+    let cursor = new.len();
+    let mut tail = &text[at..];
+    if apart_after {
+        tail = tail.trim_start_matches([' ', '\t']);
+        if tail.starts_with('\n') {
+            // The next line has its prefixes.
+            new.push_str(&format!("\n{blank}"));
+        } else {
+            new.push_str(&separator);
+        }
+    } else if followed {
+        new.push_str(&text[at..line_end]);
+        new.push_str(&format!("\n{blank}"));
+        tail = &text[line_end..];
+    }
+    new.push_str(tail);
+    edited(new, cursor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,6 +534,38 @@ mod tests {
             let found = &found[found.len() - rest.len()..];
             for (f, e) in found.iter().zip(&rest) {
                 prop_assert_eq!((&f.0, &f.1), (&e.0, &e.1), "{:?} -> {:?}", text, new);
+            }
+        }
+
+        #[test]
+        fn pasted_blocks_keep_the_text_around_them(
+            (text, a, b) in selection(),
+            fragment in prop::sample::select(vec![
+                "- x\n- y", "# x\n\ny", "> x\n>\n> y", "x\n\n- y", "- x\n\ny", "```\nx\n\ny\n```",
+            ]),
+        ) {
+            let doc = Document::parse(&text);
+            let block = a.index(doc.blocks.len());
+            let range = doc.blocks[block].range.clone();
+            // Anywhere in the block's line, its markers left alone.
+            let content = range.start + doc.source(block).find('p').unwrap_or(0);
+            let at = content + b.index(range.end - content + 1);
+            prop_assume!(text.is_char_boundary(at));
+            let Some(edited) = paste_blocks(&doc, at, fragment) else { return Ok(()) };
+            let letters = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
+            let expected = format!("{}{}{}", letters(&text[..at]), letters(fragment), letters(&text[at..]));
+            let new = &edited.text;
+            // Ordered markers aside, nothing is lost or moved.
+            prop_assert_eq!(letters(new), expected, "{:?} at {} -> {:?}", text, at, new);
+            // The quotes around the blocks before and after are as they were.
+            let after = Document::parse(new);
+            let quotes = |d: &Document, i: usize| d.outer_kinds(i).iter().filter(|k| **k == ContainerKind::Quote).count();
+            if block > 0 {
+                prop_assert_eq!(quotes(&after, 0), quotes(&doc, 0), "{:?} -> {:?}", text, new);
+            }
+            if block + 1 < doc.blocks.len() {
+                let (now, then) = (quotes(&after, after.blocks.len() - 1), quotes(&doc, doc.blocks.len() - 1));
+                prop_assert_eq!(now, then, "{:?} -> {:?}", text, new);
             }
         }
     }

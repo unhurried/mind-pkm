@@ -755,6 +755,42 @@ impl Page {
         }
     }
 
+    /// Pastes Markdown with block elements in it into the rendered block
+    /// being edited, as blocks of their own (see `fragment::paste_blocks`);
+    /// false when it goes in at the cursor like other text.
+    pub fn paste_blocks(&mut self, markdown: &str) -> bool {
+        let Some(Active { mode: Mode::Live(live), region, .. }) = &self.active else { return false };
+        if self.pending.is_some() {
+            return false;
+        }
+        // The selection goes first.
+        let (text, at) = if live.sel.is_empty() {
+            (self.text.clone(), self.sel.head)
+        } else {
+            replace_shown(&self.text, &live.display, live.sel.range(), self.sel.head, "", &[])
+        };
+        let parsed;
+        let doc = if text == self.text {
+            &self.doc
+        } else {
+            parsed = Document::parse(&text);
+            &parsed
+        };
+        let Some(block) = doc.blocks.iter().position(|b| b.range.start == region.start) else { return false };
+        // With no text after (before) the cursor, the blocks go after
+        // (before) the Markdown there too: a `**`, a heading's underline.
+        let range = doc.blocks[block].range.clone();
+        let rendered = Display::new(doc, doc.block_events(block), range.clone(), usize::MAX);
+        let at = match rendered.to_shown(at) {
+            shown if shown >= rendered.text.len() => range.end,
+            0 => rendered.content.start,
+            _ => at,
+        };
+        let Some(edited) = fragment::paste_blocks(doc, at, markdown) else { return false };
+        self.apply(edited);
+        true
+    }
+
     /// Inserts at the cursor of the live region, in place of the selection.
     pub fn live_insert(&mut self, text: &str, typed: Option<char>) {
         let Some(shown) = self.live().map(|l| l.sel.range()) else { return };
