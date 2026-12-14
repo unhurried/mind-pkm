@@ -34,7 +34,7 @@ The refresh SHALL delete the direct children of `root > ToDo` that link a page f
 - **THEN** the refresh deletes that ToDo item, even when it is checked
 
 ### Requirement: Due Today and Past Due
-The refresh SHALL fill `root > ToDo > Due Today` and `root > ToDo > Past Due` (created when missing) with the Next Steps items whose leading date is today, respectively before today, taken from all items (not only the first three) of the pages linked by page nodes, as `<item> (<page>)` nodes linking the page, past-due items ordered by date. Items already among ToDo's direct children SHALL be left out, and a collection whose content already matches SHALL be left untouched.
+The refresh SHALL fill `root > ToDo > Due Today` and `root > ToDo > Past Due` (created when missing) with the Next Steps items whose leading date is today, respectively before today, taken from all items (not only the first three) of the pages linked by page nodes, as `<item> (<page>)` nodes linking the page, past-due items ordered by date, newest first. Items already among ToDo's direct children SHALL be left out, and a collection whose content already matches SHALL be left untouched.
 
 #### Scenario: Yesterday's task
 - **WHEN** page `Task` lists `24/05/09 pay the bill` and today is 2024-05-10
@@ -43,6 +43,10 @@ The refresh SHALL fill `root > ToDo > Due Today` and `root > ToDo > Past Due` (c
 #### Scenario: Already in ToDo
 - **WHEN** `24/05/09 pay the bill (Task)` is already a direct child of ToDo
 - **THEN** Past Due does not list it again
+
+#### Scenario: Newest past-due date first
+- **WHEN** pages list `24/05/03 call back` and `24/05/09 pay the bill` and today is 2024-05-10
+- **THEN** Past Due holds the `24/05/09` item above the `24/05/03` item
 
 ### Requirement: Due dates
 A due date SHALL be a leading `yy/MM/dd` (years 2000-2099). A day beyond the end of its month SHALL be clamped to the month's last day; an invalid month or a day outside 1-31 SHALL mean no date.

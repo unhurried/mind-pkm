@@ -21,6 +21,7 @@ use crate::markdown::page::read_page;
 use crate::mindmap::{MindMap, NodeId};
 use crate::paths;
 use chrono::NaiveDate;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -143,7 +144,8 @@ pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
             }
         }
     }
-    update.past_due.sort_by_key(|e| e.due);
+    // Newest first; the sort is stable, so items of a date stay in page order.
+    update.past_due.sort_by_key(|e| Reverse(e.due));
     update
 }
 
@@ -371,11 +373,25 @@ mod tests {
         let due_today = f.map.find_child_by_text(f.todo, DUE_TODAY_NODE_NAME).unwrap();
         let past_due = f.map.find_child_by_text(f.todo, PAST_DUE_NODE_NAME).unwrap();
         assert_eq!(f.texts(due_today), vec![todo_item_text(&today_item, "Task")]);
-        assert_eq!(f.texts(past_due), vec![todo_item_text(&last_week, "Other"), todo_item_text(&yesterday, "Task")]);
+        assert_eq!(f.texts(past_due), vec![todo_item_text(&yesterday, "Task"), todo_item_text(&last_week, "Other")]);
         let link = f.map.link_file(f.map.children(due_today)[0]).unwrap();
         assert!(paths::same_file(&link, &page_file(&f.doc_dir, "Task")));
         // A second run changes nothing.
         assert!(!refresh_fixture(&mut f));
+    }
+
+    #[test]
+    fn lists_past_due_items_newest_first() {
+        let mut f = Fixture::new();
+        let older = format!("{} call back", day(-7));
+        let first = format!("{} pay the bill", day(-1));
+        let second = format!("{} water the plants", day(-1));
+        page(&mut f, "Task", &format!("### Next Steps\n\n* {older}\n* {first}\n* {second}\n"), &[]);
+        refresh_fixture(&mut f);
+        let past_due = f.map.find_child_by_text(f.todo, PAST_DUE_NODE_NAME).unwrap();
+        // Items of the same date stay in the page's order.
+        let expected: Vec<String> = [&first, &second, &older].map(|i| todo_item_text(i, "Task")).to_vec();
+        assert_eq!(f.texts(past_due), expected);
     }
 
     #[test]
