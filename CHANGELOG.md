@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.40.0](https://github.com/unhurried/mind-pkm/compare/v0.39.6...v0.40.0) (2026-12-14)
+
+### Features
+
+* feat(todo): list Past Due items newest first ([78ef32a](https://github.com/unhurried/mind-pkm/commit/78ef32a))
+
 ## [0.39.6](https://github.com/unhurried/mind-pkm/compare/v0.39.5...v0.39.6) (2026-12-13)
 
 ### Bug Fixes
