@@ -24,10 +24,29 @@ pub const OBJECT: char = '\u{FFFC}';
 /// Something shown as one object.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Object {
-    Image { src: String, alt: String, title: String, width: Option<f32>, link: Option<Link> },
-    Math { tex: String, display: bool },
-    Footnote { label: String, number: usize },
-    Embed { tag: String, src: Option<String> },
+    Image {
+        src: String,
+        alt: String,
+        title: String,
+        width: Option<f32>,
+        zoom: Option<f32>,
+        border: bool,
+        link: Option<Link>,
+        /// Where the image is written. The unit of a preview stands after it.
+        at: usize,
+    },
+    Math {
+        tex: String,
+        display: bool,
+    },
+    Footnote {
+        label: String,
+        number: usize,
+    },
+    Embed {
+        tag: String,
+        src: Option<String>,
+    },
 }
 
 /// How a unit is shown.
@@ -249,12 +268,15 @@ impl Display {
                     let object = match inline {
                         Inline::Break { .. } => None,
                         Inline::Math { tex, display, .. } => Some(Object::Math { tex: tex.clone(), display: *display }),
-                        Inline::Image { src, alt, title, width, link, .. } => Some(Object::Image {
+                        Inline::Image { src, alt, title, width, zoom, border, link, .. } => Some(Object::Image {
                             src: src.clone(),
                             alt: alt.clone(),
                             title: title.clone(),
                             width: *width,
+                            zoom: *zoom,
+                            border: *border,
                             link: link.clone(),
+                            at: source.start,
                         }),
                         Inline::FootnoteRef { label, number, .. } => {
                             Some(Object::Footnote { label: label.clone(), number: *number })
@@ -746,6 +768,18 @@ mod tests {
         let (d, _, _) = shown("see ![map](m.png)‸ and $x^2$ end");
         assert_eq!(d.text, format!("see ![map](m.png) and {OBJECT} end"));
         assert!(d.units.iter().any(|u| matches!(&u.look, Look::Preview(Object::Image { .. }))));
+    }
+
+    #[test]
+    fn a_revealed_image_still_says_where_it_is_written() {
+        for source in ["see ![map](m.png)‸ end", "see <img src=\"m.png\">‸ end"] {
+            let (d, _, _) = shown(source);
+            let at = d.units.iter().find_map(|u| match &u.look {
+                Look::Preview(Object::Image { at, .. }) => Some(*at),
+                _ => None,
+            });
+            assert_eq!(at, Some(4), "{source}");
+        }
     }
 
     #[test]

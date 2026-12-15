@@ -133,3 +133,10 @@ While an item is dragged over the page, the place it would go SHALL be marked. A
 #### Scenario: Dropped beside a list item
 - **WHEN** `a.txt` is dropped right of the text of the list item `- one`
 - **THEN** the item becomes `- one [a.txt](Trip.assets/a.txt)`
+
+### Requirement: Renaming follows image tags
+Renaming an item SHALL also rewrite the `src` of this page's `<img>` tags pointing to the item or its descendants, keeping the rest of each tag.
+
+#### Scenario: Renaming a resized image
+- **WHEN** `Trip.assets/map.png`, shown by `<img src="Trip.assets/map.png" style="zoom:50%;" />`, is renamed to `route.png`
+- **THEN** the tag reads `<img src="Trip.assets/route.png" style="zoom:50%;" />`

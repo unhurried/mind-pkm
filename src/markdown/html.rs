@@ -3,6 +3,7 @@
 //! editor shows (highlight, emoji, intraword sub/superscript, bare URLs,
 //! line breaks, the table of contents) are turned into HTML too.
 
+use super::content;
 use super::parse::{BlockKind, Document, Events, matching_end};
 use base64::Engine;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Tag, TagEnd};
@@ -21,7 +22,7 @@ static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
         .add_tags(&["input"])
         .add_tag_attributes("input", &["type", "disabled", "checked"])
         .add_generic_attributes(&["class", "id", "style"])
-        .filter_style_properties(["color", "text-align"].into())
+        .filter_style_properties(["color", "text-align", "zoom", "border"].into())
         .url_schemes(["http", "https", "mailto", "file", "data"].into())
         .attribute_filter(|tag, attr, value| {
             if !matches!(attr, "href" | "src" | "cite") {
@@ -176,7 +177,28 @@ pub(super) fn tight_item_prefix(events: &Events) -> usize {
 }
 
 pub(super) fn sanitize(html: &str) -> String {
-    SANITIZER.clean(html).to_string()
+    thin_borders(&SANITIZER.clean(html).to_string())
+}
+
+/// `zoom` scales a border along with its image: a bordered `<img>` gets the
+/// width that comes out as 1px.
+fn thin_borders(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut copied = 0;
+    for (at, _) in html.match_indices("<img") {
+        let Some(tag) = content::img_tag(&html[at..]) else { continue };
+        let Some(style) = tag.attrs.iter().find(|a| a.name == "style") else { continue };
+        let Some(zoom) = content::css_zoom(&style.value) else { continue };
+        if content::css_border(&style.value) {
+            let end = at + style.value_range.end;
+            out.push_str(&html[copied..end]);
+            let width = (10_000.0 / zoom).round() / 10_000.0;
+            out.push_str(&format!(";border-width:{width}px"));
+            copied = end;
+        }
+    }
+    out.push_str(&html[copied..]);
+    out
 }
 
 pub(super) fn inline_markup(events: &Events, opts: &HtmlOptions) -> String {
@@ -615,5 +637,30 @@ mod tests {
             let encoded = img.split('"').next().unwrap();
             assert_eq!(base64::engine::general_purpose::STANDARD.decode(encoded).unwrap(), svg.as_bytes());
         }
+    }
+}
+
+#[cfg(test)]
+mod image_style_tests {
+    use super::*;
+
+    fn html(md: &str) -> String {
+        body(&Document::parse(md), &HtmlOptions::plain())
+    }
+
+    #[test]
+    fn an_images_size_and_border_are_kept() {
+        let out = html("<img src=\"a.png\" style=\"zoom:50%; float:right\" />\n");
+        assert!(out.contains("style=\"zoom:50%\""), "{out}");
+        let out = html("x <img src=\"a.png\" style=\"border:1px solid black;\">\n");
+        assert!(out.contains("style=\"border:1px solid black\""), "{out}");
+    }
+
+    #[test]
+    fn a_border_stays_one_pixel_at_any_zoom() {
+        let out = html("x <img src=\"a.png\" style=\"zoom:200%; border:1px solid black;\" />\n");
+        assert!(out.contains("style=\"zoom:200%;border:1px solid black;border-width:0.5px\""), "{out}");
+        let out = html("<img src=\"a.png\" style=\"zoom:25%; border:1px solid black;\" />\n");
+        assert!(out.contains("border-width:4px\""), "{out}");
     }
 }

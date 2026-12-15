@@ -4,7 +4,9 @@
 //! in step with what the PKM commands do to their files.
 
 use super::command::{open_link_url, open_with_default};
-use super::editor::{AssetsMsg, Editor, EditorDialog, EditorMsg, EditorPrefs, Effect, opens_in_editor};
+use super::editor::{
+    AssetsMsg, Editor, EditorDialog, EditorMsg, EditorPrefs, Effect, ImageMsg, opens_in_editor, picture,
+};
 use super::file::file_name;
 use super::{App, Message, blocking, settings, window_settings};
 use crate::{paths, pkm};
@@ -56,6 +58,16 @@ impl App {
                     c.write(&text, html.as_deref());
                 }
                 Task::none()
+            }
+            Effect::CopyImage(data) => {
+                let clipboard = self.system_clipboard.clone();
+                Task::perform(
+                    blocking(move || {
+                        let image = picture::bitmap(&data)?;
+                        clipboard.lock().map_err(|e| e.to_string())?.write_image(image)
+                    }),
+                    move |result| Message::Editor(id, EditorMsg::Image(ImageMsg::Copied(result))),
+                )
             }
             Effect::ReadClipboard(plain) => {
                 let clipboard = self.system_clipboard.clone();

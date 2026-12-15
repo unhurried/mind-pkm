@@ -6,8 +6,8 @@ use super::heading;
 use super::inline::{cell_lines, cell_text, run_font};
 use super::table_widths::{ColumnWidths, Piece};
 use super::theme::{
-    CELL_PADDING, HEADING_SCALE, LINE_HEIGHT, LIST_INDENT, Palette, QUOTE_BAR, QUOTE_PADDING, TABLE_COLUMN_MAX, bold,
-    code_font, code_text_style, editor_style, region_text_style,
+    CELL_PADDING, HEADING_SCALE, LINE_HEIGHT, LIST_INDENT, Palette, bold, code_font, code_text_style, editor_style,
+    region_text_style,
 };
 use super::{Ctx, TextBase};
 use crate::app::editor::address;
@@ -15,9 +15,10 @@ use crate::app::editor::highlight::{self, MarkdownHighlighter};
 use crate::app::editor::keys::{self, BindContext, EditorCommand};
 use crate::app::editor::live_text::{LiveText, Run, RunKind, TextLook};
 use crate::app::editor::page::{Active, Live, Mode, TableState};
+use crate::app::editor::picture::ImageLook;
 use crate::app::editor::press_relay::PressRelay;
 use crate::app::editor::render::{RenderKey, Rendered};
-use crate::app::editor::{DataHandle, Editor, EditorMsg, EditorPrefs, RightClick, TableMsg};
+use crate::app::editor::{Editor, EditorMsg, EditorPrefs, RightClick, TableMsg};
 use crate::app::floating::{Placement, floating};
 use crate::app::ime::ime_aligned;
 use crate::app::right_press::right_press_in;
@@ -25,12 +26,10 @@ use crate::app::view::APP_FONT;
 use crate::markdown::content;
 use crate::markdown::edit::CodeBody;
 use crate::markdown::live::{Display, Look, Object};
-use crate::markdown::{BlockKind, images, table};
+use crate::markdown::{BlockKind, table};
 use iced::advanced::text::Wrapping;
 use iced::widget::text_editor::Content;
-use iced::widget::{
-    Column, Row, button, column, container, image, mouse_area, row, space, text, text_editor, text_input,
-};
+use iced::widget::{Column, Row, button, column, container, mouse_area, row, space, text, text_editor, text_input};
 use iced::{Alignment, Background, Color, Element, Fill, Font, Padding, Theme, border};
 
 /// What the cells of the table being edited show.
@@ -39,11 +38,6 @@ pub(super) struct EditedCells<'a> {
     live_cell: Option<(&'a Live, Vec<Run>)>,
     /// Every cell's text (the cursor's cell's too, as it is in the file).
     shown: Vec<Vec<Vec<content::Inline>>>,
-}
-
-/// The most text a table's column takes on a line, at the zoom.
-fn cell_max(ctx: &Ctx) -> f32 {
-    TABLE_COLUMN_MAX * ctx.zoom
 }
 
 /// The lines (split at the line breaks) of the text the editing widget
@@ -66,13 +60,7 @@ fn run_lines(runs: &[Run]) -> Vec<Vec<Piece>> {
 
 /// The runs the editing widget draws for what a live region shows: styled
 /// like the rendered blocks, with the Markdown at the cursor dimmed.
-fn live_runs(
-    display: &Display,
-    base: TextBase,
-    ctx: &Ctx,
-    page: &crate::app::editor::page::Page,
-    width: f32,
-) -> Vec<Run> {
+fn live_runs(display: &Display, base: TextBase, ctx: &Ctx) -> Vec<Run> {
     let p = ctx.p;
     let mut runs = Vec::new();
     let mut addresses = address::ranges(&display.text);
@@ -168,33 +156,21 @@ fn live_runs(
             }
             Look::Object(o) | Look::Preview(o) => {
                 let kind = match o {
-                    Object::Image { src, alt, width: w, link, .. } => {
-                        let max_width = w.map(|w| w * ctx.zoom);
-                        let broken = |why: String| RunKind::Label {
-                            text: format!("🖼 {alt} ({why})"),
-                            look: plain(base.size * 0.9, base.font, p.error),
-                        };
-                        let path = || images::image_path(page.path(), page.text(), src);
-                        match ctx.editor.data_image(src).ok_or_else(path) {
-                            Ok(DataHandle::Svg(handle)) => RunKind::SvgFile { handle, max_width },
-                            Ok(DataHandle::Raster(handle)) => RunKind::Image { handle, max_width },
-                            Ok(DataHandle::Invalid(e)) => broken(format!("invalid data URL: {e}")),
-                            Err(Some(path)) if ctx.editor.is_image_file(&path) => {
-                                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-                                    ctx.editor
-                                        .svg_file(&path)
-                                        .map(|handle| RunKind::SvgFile { handle, max_width })
-                                        .unwrap_or_else(|| broken(format!("invalid SVG: {src}")))
-                                } else {
-                                    RunKind::Image { handle: image::Handle::from_path(&path), max_width }
-                                }
-                            }
-                            Err(Some(_)) => broken(format!("missing or unavailable: {src}")),
-                            Err(None) => RunKind::Label {
+                    Object::Image { src, alt, width: w, zoom, border, link, at, .. } => {
+                        let look = ImageLook { width: w.map(|w| w * ctx.zoom), zoom: *zoom, border: *border };
+                        let at = *at;
+                        let link_dest = link.as_ref().map(|l| l.dest.clone());
+                        match ctx.editor.picture(src) {
+                            Some(Ok(picture)) => RunKind::Image { picture, look, at, link: link_dest },
+                            Some(Err(why)) => RunKind::Label {
+                                text: format!("🖼 {alt} ({why})"),
+                                look: plain(base.size * 0.9, base.font, p.error),
+                            },
+                            None => RunKind::Label {
                                 text: format!("🖼 {} {src}", if alt.is_empty() { "image" } else { alt }),
                                 look: TextLook {
                                     underline: true,
-                                    link: Some((link.as_ref().map_or(src.clone(), |l| l.dest.clone()), u.source.start)),
+                                    link: Some((link_dest.unwrap_or_else(|| src.clone()), at)),
                                     ..plain(base.size * 0.9, base.font, p.link)
                                 },
                             },
@@ -238,7 +214,6 @@ fn live_runs(
             }
         }
     }
-    let _ = width;
     runs
 }
 
@@ -400,8 +375,8 @@ impl Editor {
                 .map(|(shown, source)| (shown, if Some(source) == current { p.find } else { p.find_bg }))
                 .collect()
         };
-        let body = |base: TextBase, w: f32, marks: Vec<(std::ops::Range<usize>, Color)>| -> Element<'a, EditorMsg> {
-            self.live_text(live, base, ctx, w, marks).key_binding(move |k| keys::binding(k, bind)).into()
+        let body = |base: TextBase, marks: Vec<(std::ops::Range<usize>, Color)>| -> Element<'a, EditorMsg> {
+            self.live_text(live, base, ctx, marks).key_binding(move |k| keys::binding(k, bind)).into()
         };
         let base = TextBase { size: ctx.size(1.0), font: APP_FONT, color: p.text };
         match &a.kind {
@@ -410,7 +385,7 @@ impl Editor {
                 let scale = HEADING_SCALE[usize::from(level) - 1];
                 let base =
                     TextBase { size: ctx.size(scale), font: bold(APP_FONT), color: heading::text_color(level, p) };
-                heading::framed(level, base.size, width, ctx.zoom, p, |w| body(base, w, marks))
+                heading::framed(level, base.size, width, ctx.zoom, p, |_| body(base, marks))
             }
             BlockKind::ListItem(item) => {
                 let indent = LIST_INDENT * ctx.zoom * item.depth as f32;
@@ -433,19 +408,16 @@ impl Editor {
                     text(glyph).size(ctx.size(1.0)).line_height(LINE_HEIGHT).color(p.text).width(marker_w).into()
                 };
                 let base = if item.task == Some(true) { TextBase { color: p.muted, ..base } } else { base };
-                row![space().width(indent), marker, body(base, width - indent - marker_w, marks)].into()
+                row![space().width(indent), marker, body(base, marks)].into()
             }
-            BlockKind::Quote => quote_view(body(base, width - QUOTE_PADDING - QUOTE_BAR, marks), p),
+            BlockKind::Quote => quote_view(body(base, marks), p),
             BlockKind::Footnote(label) => {
                 let number = self.page.doc().footnotes.get(label).copied().unwrap_or(0);
                 let label_w = 32.0 * ctx.zoom;
-                row![
-                    text(format!("[{number}]")).size(ctx.size(0.85)).color(p.muted).width(label_w),
-                    body(base, width - label_w, marks),
-                ]
-                .into()
+                row![text(format!("[{number}]")).size(ctx.size(0.85)).color(p.muted).width(label_w), body(base, marks),]
+                    .into()
             }
-            _ => body(base, width, marks),
+            _ => body(base, marks),
         }
     }
 
@@ -455,10 +427,9 @@ impl Editor {
         live: &'a Live,
         base: TextBase,
         ctx: &Ctx<'a>,
-        width: f32,
         marks: Vec<(std::ops::Range<usize>, Color)>,
     ) -> LiveText<'a> {
-        let runs = live_runs(&live.display, base, ctx, &self.page, width);
+        let runs = live_runs(&live.display, base, ctx);
         self.live_widget(live, runs, base, ctx, marks)
     }
 
@@ -586,9 +557,7 @@ impl Editor {
     /// What the cells of the table being edited show: the cursor's cell its
     /// live runs, the others their text.
     pub(super) fn edited_cells<'a>(&'a self, a: &'a Active, state: &TableState, ctx: &Ctx<'a>) -> EditedCells<'a> {
-        let live_cell = a
-            .live()
-            .map(|live| (live, live_runs(&live.display, cell_base(state.cell.0, ctx), ctx, &self.page, cell_max(ctx))));
+        let live_cell = a.live().map(|live| (live, live_runs(&live.display, cell_base(state.cell.0, ctx), ctx)));
         let shown = state
             .table
             .rows

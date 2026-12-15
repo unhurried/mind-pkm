@@ -11,18 +11,20 @@ use super::theme::{
     bold, code_font,
 };
 use super::{Ctx, SpanLink, TextBase};
+use crate::app::editor::ImageMsg;
 use crate::app::editor::highlight::{self};
+use crate::app::editor::page_image::page_image;
+use crate::app::editor::picture::ImageLook;
 use crate::app::editor::render::{RenderKey, Rendered};
-use crate::app::editor::{DataHandle, Editor, EditorMsg, RightClick};
+use crate::app::editor::{Editor, EditorMsg, RightClick};
 use crate::app::press_point::press_in;
 use crate::app::view::APP_FONT;
 use crate::markdown::content::{self, Inline, Node, TableNode};
-use crate::markdown::{BlockKind, ListItem, images};
+use crate::markdown::{BlockKind, ListItem};
 use iced::advanced::text::Wrapping;
 use iced::widget::text::Span;
 use iced::widget::{
-    Column, Row, Stack, button, column, container, image, mouse_area, rich_text, row, rule, scrollable, space, svg,
-    text,
+    Column, Row, Stack, button, column, container, mouse_area, rich_text, row, rule, scrollable, space, svg, text,
 };
 use iced::{Alignment, Color, Element, Fill, Font, Length, border};
 use std::sync::Arc;
@@ -227,50 +229,37 @@ pub(super) fn mermaid_view<'a>(source: &str, ctx: &Ctx<'a>, width: f32) -> Eleme
 }
 
 /// An image of the page: the file, or its alt text when it can't be shown.
-pub(super) fn image_view<'a>(inline: &Inline, ctx: &Ctx<'a>, width: f32, block: usize) -> Element<'a, EditorMsg> {
+pub(super) fn image_view<'a>(inline: &Inline, ctx: &Ctx<'a>) -> Element<'a, EditorMsg> {
     let p = ctx.p;
-    let Inline::Image { src, alt, width: w, source, .. } = inline else { return space().into() };
-    let editor = ctx.editor;
+    let Inline::Image { src, alt, width, zoom, border, link, source, .. } = inline else { return space().into() };
     let at = source.start;
-    let max = w.map_or(width, |w| (w * ctx.zoom).min(width));
-    let svg_view =
-        |handle: svg::Handle| -> Element<EditorMsg> { svg(handle).width(Length::Shrink).height(Length::Shrink).into() };
-    let image_view = |handle: image::Handle| -> Element<EditorMsg> {
-        let img = image(handle);
-        match w {
-            Some(_) => img.width(max).into(),
-            None => container(img).max_width(max).into(),
-        }
-    };
-    let broken = |why: String| -> Element<EditorMsg> {
-        text(format!("🖼 {alt} ({why})")).size(ctx.size(0.9)).color(p.error).into()
-    };
-    let shown: Element<EditorMsg> = match editor.data_image(src) {
-        Some(DataHandle::Svg(handle)) => svg_view(handle),
-        Some(DataHandle::Raster(handle)) => image_view(handle),
-        Some(DataHandle::Invalid(e)) => broken(format!("invalid data URL: {e}")),
-        None => match images::image_path(editor.page.path(), editor.page.text(), src) {
-            Some(path) if editor.is_image_file(&path) => {
-                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-                    editor.svg_file(&path).map(svg_view).unwrap_or_else(|| broken(format!("invalid SVG: {src}")))
-                } else {
-                    image_view(image::Handle::from_path(&path))
-                }
-            }
-            Some(_) => broken(format!("missing or unavailable: {src}")),
-            None => rich(
-                vec![
-                    Span::new(format!("🖼 {} ", if alt.is_empty() { "image" } else { alt })).color(p.muted),
-                    Span::new(src.clone()).color(p.link).underline(true).link(SpanLink { dest: src.clone(), at }),
-                ],
-                &ctx.editor.decoration_grid,
+    let editor = ctx.editor;
+    let shown: Element<EditorMsg> = match editor.picture(src) {
+        Some(Ok(picture)) => {
+            let look = ImageLook { width: width.map(|w| w * ctx.zoom), zoom: *zoom, border: *border };
+            let msg = |msg| EditorMsg::Image(msg);
+            let link = link.as_ref().map(|l| l.dest.clone());
+            return page_image(
+                picture,
+                look,
+                msg(ImageMsg::Pressed { at, link }),
+                msg(ImageMsg::Released(at)),
+                msg(ImageMsg::RightClicked(at)),
             )
-            .size(ctx.size(0.9))
-            .on_link_click(|l: SpanLink| EditorMsg::Link(l.dest, l.at))
-            .into(),
-        },
+            .into();
+        }
+        Some(Err(why)) => text(format!("🖼 {alt} ({why})")).size(ctx.size(0.9)).color(p.error).into(),
+        None => rich(
+            vec![
+                Span::new(format!("🖼 {} ", if alt.is_empty() { "image" } else { alt })).color(p.muted),
+                Span::new(src.clone()).color(p.link).underline(true).link(SpanLink { dest: src.clone(), at }),
+            ],
+            &ctx.editor.decoration_grid,
+        )
+        .size(ctx.size(0.9))
+        .on_link_click(|l: SpanLink| EditorMsg::Link(l.dest, l.at))
+        .into(),
     };
-    let _ = block;
     mouse_area(shown)
         .on_press(EditorMsg::PressedAt(at))
         .on_right_press(EditorMsg::RightClicked(RightClick::At(at)))

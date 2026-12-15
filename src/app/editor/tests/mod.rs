@@ -25,6 +25,7 @@ mod clipboard;
 mod context_menu;
 mod editing;
 mod find;
+mod images;
 mod lists;
 mod live;
 mod pkm;

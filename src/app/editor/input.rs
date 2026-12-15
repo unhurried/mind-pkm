@@ -39,6 +39,10 @@ impl Editor {
                 _ => Task::none(),
             };
         }
+        // The keys stop at an enlarged image (Escape comes on its own).
+        if self.viewer.is_some() {
+            return Task::none();
+        }
         if let Some(cmd) = keys::command_for_key(&key, physical, modifiers) {
             self.menu = None;
             return self.run(cmd, prefs, effects);
@@ -79,6 +83,7 @@ impl Editor {
     pub(super) fn menu_open(&self) -> bool {
         self.menu.is_some()
             || self.context_menu.is_some()
+            || self.image_menu.is_some()
             || self.table_ui.menu.is_some()
             || self.assets.as_ref().is_some_and(|a| a.menu.is_some())
     }
@@ -86,9 +91,13 @@ impl Editor {
     pub(super) fn on_escape(&mut self) -> Task<EditorMsg> {
         if !self.dialogs.is_empty() {
             self.dialogs.pop_front();
+        } else if self.viewer.is_some() {
+            self.viewer = None;
+            return self.focus();
         } else if self.menu_open() {
             self.menu = None;
             self.context_menu = None;
+            self.image_menu = None;
             self.table_ui.menu = None;
             if let Some(pane) = &mut self.assets {
                 pane.menu = None;

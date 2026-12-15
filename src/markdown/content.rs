@@ -146,6 +146,10 @@ pub enum Inline {
         alt: String,
         title: String,
         width: Option<f32>,
+        /// The `zoom` of an `<img>`'s style, as a fraction.
+        zoom: Option<f32>,
+        /// Whether an `<img>`'s style gives it a border.
+        border: bool,
         link: Option<Link>,
         source: Range<usize>,
     },
@@ -495,6 +499,8 @@ pub fn inlines_and_elements(doc: &Document, events: &Events) -> (Vec<Inline>, Ve
                     alt,
                     title: title.to_string(),
                     width: None,
+                    zoom: None,
+                    border: false,
                     link: b.link(),
                     source: range.clone(),
                 });
@@ -656,7 +662,9 @@ impl InlineBuilder {
                     src: token.attr("src").unwrap_or_default(),
                     alt: token.attr("alt").unwrap_or_default(),
                     title: token.attr("title").unwrap_or_default(),
-                    width: token.attr("width").and_then(|w| w.trim_end_matches("px").parse().ok()),
+                    width: token.attr("width").and_then(|w| html_width(&w)),
+                    zoom: token.attr("style").and_then(|s| css_zoom(&s)),
+                    border: token.attr("style").is_some_and(|s| css_border(&s)),
                     link: self.link(),
                     source,
                 });
@@ -838,7 +846,6 @@ impl HtmlToken {
 /// The tags and comments in HTML text.
 fn html_tokens(html: &str) -> Vec<HtmlToken> {
     let mut out = Vec::new();
-    let bytes = html.as_bytes();
     let mut i = 0;
     while let Some(lt) = html[i..].find('<').map(|p| p + i) {
         if html[lt..].starts_with("<!--") {
@@ -847,21 +854,7 @@ fn html_tokens(html: &str) -> Vec<HtmlToken> {
             i = end;
             continue;
         }
-        // The end of the tag, outside quoted attribute values.
-        let mut j = lt + 1;
-        let mut quote = None;
-        while j < bytes.len() {
-            match (quote, bytes[j]) {
-                (None, b'"' | b'\'') => quote = Some(bytes[j]),
-                (Some(q), c) if c == q => quote = None,
-                (None, b'>') => break,
-                _ => {}
-            }
-            j += 1;
-        }
-        if j >= bytes.len() {
-            break;
-        }
+        let Some(j) = tag_end(html, lt) else { break };
         let inner = &html[lt + 1..j];
         let (kind, inner) = if let Some(rest) = inner.strip_prefix('/') {
             (TagKind::Close, rest)
@@ -884,31 +877,165 @@ fn html_tokens(html: &str) -> Vec<HtmlToken> {
 }
 
 fn parse_attrs(s: &str) -> Vec<(String, String)> {
+    attrs_of(s).into_iter().map(|a| (a.name, a.value)).collect()
+}
+
+/// An attribute of a tag: its name (lowercase), its value with the character
+/// references decoded, and where it and its value are written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attr {
+    pub name: String,
+    pub value: String,
+    pub raw: Range<usize>,
+    pub value_range: Range<usize>,
+}
+
+fn attrs_of(s: &str) -> Vec<Attr> {
     let mut out = Vec::new();
     let mut rest = s.trim_start();
+    let offset = |rest: &str| s.len() - rest.len();
     while !rest.is_empty() {
+        let start = offset(rest);
         let name_end = rest.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(rest.len());
         let name = rest[..name_end].to_ascii_lowercase();
         rest = rest[name_end..].trim_start();
-        let mut value = String::new();
+        let mut value_range = start + name_end..start + name_end;
+        let mut end = start + name_end;
         if let Some(r) = rest.strip_prefix('=') {
             let r = r.trim_start();
             if let Some(q @ ('"' | '\'')) = r.chars().next() {
-                let end = r[1..].find(q).map_or(r.len(), |e| e + 1);
-                value = r[1..end].to_string();
-                rest = r.get(end + 1..).unwrap_or("").trim_start();
+                let close = r[1..].find(q).map_or(r.len(), |e| e + 1);
+                value_range = offset(r) + 1..offset(r) + close;
+                end = (value_range.end + 1).min(s.len());
+                rest = r.get(close + 1..).unwrap_or("").trim_start();
             } else {
-                let end = r.find(char::is_whitespace).unwrap_or(r.len());
-                value = r[..end].to_string();
-                rest = r[end..].trim_start();
+                let close = r.find(char::is_whitespace).unwrap_or(r.len());
+                value_range = offset(r)..offset(r) + close;
+                end = value_range.end;
+                rest = r[close..].trim_start();
             }
         }
         if name.is_empty() {
             break;
         }
-        out.push((name, value));
+        let value = decode_entities(&s[value_range.clone()]);
+        out.push(Attr { name, value, raw: start..end, value_range });
     }
     out
+}
+
+/// `text` with the character references HTML writes in attribute values
+/// decoded.
+pub fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let decoded = rest.find(';').filter(|&end| end <= 10).and_then(|end| {
+            let c = match &rest[1..end] {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                name => {
+                    let code = name.strip_prefix('#')?;
+                    let code = match code.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => code.parse().ok()?,
+                    };
+                    char::from_u32(code)?
+                }
+            };
+            Some((c, end + 1))
+        });
+        let (c, len) = decoded.unwrap_or(('&', 1));
+        out.push(c);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// An `<img>` tag: its length and its attributes (ranges from its start).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImgTag {
+    pub len: usize,
+    pub attrs: Vec<Attr>,
+}
+
+impl ImgTag {
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|a| a.name == name).map(|a| a.value.as_str())
+    }
+}
+
+/// The `<img>` tag `html` starts with.
+pub fn img_tag(html: &str) -> Option<ImgTag> {
+    let name = html.get(..4)?;
+    let after = html[4..].chars().next()?;
+    if !name.eq_ignore_ascii_case("<img") || !(after.is_whitespace() || after == '/' || after == '>') {
+        return None;
+    }
+    let len = tag_end(html, 0)? + 1;
+    let inner = &html[4..len - 1];
+    let inner = inner.strip_suffix('/').unwrap_or(inner);
+    let mut attrs = attrs_of(inner);
+    for a in &mut attrs {
+        a.raw = a.raw.start + 4..a.raw.end + 4;
+        a.value_range = a.value_range.start + 4..a.value_range.end + 4;
+    }
+    Some(ImgTag { len, attrs })
+}
+
+/// Where the tag starting at `lt` ends: its `>` outside quoted values.
+fn tag_end(html: &str, lt: usize) -> Option<usize> {
+    let mut quote = None;
+    for (j, &b) in html.as_bytes().iter().enumerate().skip(lt + 1) {
+        match (quote, b) {
+            (None, b'"' | b'\'') => quote = Some(b),
+            (Some(q), c) if c == q => quote = None,
+            (None, b'>') => return Some(j),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The pixels of a `width` attribute.
+pub fn html_width(value: &str) -> Option<f32> {
+    value.trim_end_matches("px").parse().ok()
+}
+
+fn css_declarations(style: &str) -> impl Iterator<Item = (&str, &str)> {
+    style.split(';').filter_map(|decl| decl.split_once(':')).map(|(p, v)| (p.trim(), v.trim()))
+}
+
+/// The `zoom` of a CSS declaration list, as a fraction.
+pub fn css_zoom(style: &str) -> Option<f32> {
+    let (_, value) = css_declarations(style).find(|(p, _)| p.eq_ignore_ascii_case("zoom"))?;
+    let zoom = match value.strip_suffix('%') {
+        Some(percent) => percent.trim().parse::<f32>().ok()? / 100.0,
+        None => value.parse().ok()?,
+    };
+    (zoom > 0.0 && zoom.is_finite()).then_some(zoom)
+}
+
+/// Whether a CSS declaration list draws a border.
+pub fn css_border(style: &str) -> bool {
+    css_declarations(style).any(|(p, v)| {
+        p.eq_ignore_ascii_case("border")
+            && !v.split_whitespace().any(|word| matches!(word.to_ascii_lowercase().as_str(), "none" | "0" | "0px"))
+    })
+}
+
+/// The declarations of `style` but those of the properties `but`.
+pub fn css_others(style: &str, but: &[&str]) -> Vec<String> {
+    css_declarations(style)
+        .filter(|(p, _)| !but.iter().any(|b| p.eq_ignore_ascii_case(b)))
+        .map(|(p, v)| format!("{p}:{v}"))
+        .collect()
 }
 
 /// The `color` of a CSS declaration list.

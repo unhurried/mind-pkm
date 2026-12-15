@@ -13,6 +13,7 @@ pub mod format;
 pub mod fragment;
 pub mod history;
 pub mod html;
+pub mod image_tag;
 pub mod images;
 pub mod lists;
 pub mod live;

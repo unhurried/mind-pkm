@@ -31,7 +31,8 @@ impl Editor {
 
     /// Whether the button is down from a press on the page.
     pub(in crate::app) fn pressed(&self) -> bool {
-        self.block_drag.is_some()
+        // A press on an image holds no text to drag over.
+        self.block_drag.is_some() && self.image_press.is_none()
     }
 
     /// The press the button is held from, for a text editor (with this
@@ -69,6 +70,7 @@ impl Editor {
     /// page's menu opens there - the cell's menu in a table.
     pub(super) fn right_clicked(&mut self, target: RightClick) -> Task<EditorMsg> {
         self.menu = None;
+        self.image_menu = None;
         self.table_ui.menu = None;
         if let Some(pane) = &mut self.assets {
             pane.menu = None;

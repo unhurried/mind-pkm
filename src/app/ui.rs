@@ -125,7 +125,7 @@ pub fn menu_dropdown<'a, C: Copy, M: Clone + 'a>(
 }
 
 /// An item of a menu: a check mark when `checked`, its label and its shortcut.
-fn menu_item<'a, M: Clone + 'a>(
+pub fn menu_item<'a, M: Clone + 'a>(
     label: &'a str,
     shortcut: &'a str,
     checked: bool,
@@ -155,8 +155,15 @@ fn menu_item<'a, M: Clone + 'a>(
     .into()
 }
 
+/// A line between a menu's groups of items.
+pub fn menu_separator<'a, M: 'a>(style: MenuStyle) -> Element<'a, M> {
+    container(container(space()).width(Fill).height(1).style(move |_| container::background(style.border)))
+        .padding([(SEPARATOR_HEIGHT - 1.0) / 2.0, style.item_padding[1]])
+        .into()
+}
+
 /// The box around a menu's items.
-fn menu_box<'a, M: 'a>(list: Column<'a, M>, style: MenuStyle) -> container::Container<'a, M> {
+pub fn menu_box<'a, M: 'a>(list: Column<'a, M>, style: MenuStyle) -> container::Container<'a, M> {
     container(list).padding(MENU_BOX_PADDING).style(move |_| {
         let s = container::background(style.background).border(border::color(style.border).width(1).rounded(4));
         match style.shadow {
@@ -166,7 +173,7 @@ fn menu_box<'a, M: 'a>(list: Column<'a, M>, style: MenuStyle) -> container::Cont
     })
 }
 
-const MENU_BOX_PADDING: f32 = 4.0;
+pub const MENU_BOX_PADDING: f32 = 4.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
 
 /// An entry of a context menu: an item's label, its shortcut and what it
@@ -201,7 +208,7 @@ pub fn context_entries<C: Copy + PartialEq>(
 }
 
 /// The height of a context menu with `entries`.
-fn context_menu_height<C>(entries: &[ContextEntry<'_, C>], style: MenuStyle) -> f32 {
+pub fn context_menu_height<C>(entries: &[ContextEntry<'_, C>], style: MenuStyle) -> f32 {
     let item = (MENU_FONT_SIZE * 1.3).ceil() + 2.0 * style.item_padding[0];
     let rows: f32 = entries.iter().map(|e| if e.is_some() { item } else { SEPARATOR_HEIGHT }).sum();
     rows + 2.0 * MENU_BOX_PADDING + 2.0
@@ -238,11 +245,7 @@ pub fn context_menu<'a, C: Copy, M: Clone + 'a>(
     for entry in entries {
         list = list.push(match *entry {
             Some((label, shortcut, item)) => menu_item(label, shortcut, false, style, Some(on_item(item))),
-            None => {
-                container(container(space()).width(Fill).height(1).style(move |_| container::background(style.border)))
-                    .padding([(SEPARATOR_HEIGHT - 1.0) / 2.0, style.item_padding[1]])
-                    .into()
-            }
+            None => menu_separator(style),
         });
     }
     let size = Size::new(style.width + 2.0 * MENU_BOX_PADDING + 2.0, context_menu_height(entries, style));

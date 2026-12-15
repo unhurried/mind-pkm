@@ -5,8 +5,9 @@
 use super::clipboard::ClipboardContent;
 use super::deferred_input::HeldInput;
 use super::live_text::VerticalHit;
+use super::picture::ImageData;
 use super::view::HitInfo;
-use super::{AssetsMsg, Bind, EditorCommand, EditorPrefs, FindMsg, LiveMsg, TableMsg};
+use super::{AssetsMsg, Bind, EditorCommand, EditorPrefs, FindMsg, ImageMsg, LiveMsg, TableMsg};
 use crate::app::scroll_watch::Visible;
 use crate::markdown::edit::Sel;
 use crate::markdown::export::SelectionSnapshot;
@@ -71,6 +72,8 @@ pub enum EditorMsg {
     /// A right click on the page: where it landed.
     RightClicked(RightClick),
     CloseContextMenu,
+    /// What a page's image does.
+    Image(ImageMsg),
     /// The visible part of the page came near the end of the blocks built
     /// around it (or left them): where it is now.
     PageScrolled(Visible),
@@ -190,6 +193,8 @@ pub enum Effect {
         text: String,
         html: Option<String>,
     },
+    /// Put an image on the clipboard.
+    CopyImage(ImageData),
     /// Read the clipboard to paste (as plain text when `true`).
     ReadClipboard(bool),
     /// Read the clipboard's text for Insert Link.

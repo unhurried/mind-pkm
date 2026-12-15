@@ -30,6 +30,7 @@ mod file;
 mod find;
 mod flow;
 mod highlight;
+mod image_actions;
 mod input;
 mod keys;
 mod live_text;
@@ -38,6 +39,8 @@ mod modal;
 mod near;
 mod outline;
 mod page;
+mod page_image;
+pub mod picture;
 mod pointer;
 mod prefs;
 mod press_relay;
@@ -46,6 +49,7 @@ mod scroll;
 mod source_mode;
 mod tables;
 mod view;
+mod viewer;
 
 #[cfg(test)]
 mod tests;
@@ -62,6 +66,7 @@ use iced::keyboard::{self, Modifiers};
 use iced::widget::operation;
 use iced::widget::text_editor::{Action, Content};
 use iced::{Point, Size, Subscription, Task, window};
+pub use image_actions::ImageMsg;
 pub use keys::{Bind, EditorCommand};
 #[cfg(test)]
 pub(super) use live_text::CaretRect;
@@ -145,6 +150,12 @@ pub struct Editor {
     right_pressed_at: Point,
     /// Where the page's right-click menu is open.
     context_menu: Option<Point>,
+    /// The image menu: where it opened and where the image is written.
+    image_menu: Option<(Point, usize)>,
+    /// The image pressed, until the button is released over it.
+    image_press: Option<usize>,
+    /// The image enlarged over the window.
+    viewer: Option<viewer::Viewer>,
     /// Whether the open page menu was requested inside a whole-block selection.
     context_menu_blocks: bool,
     /// Whether the image files the page shows exist, as looked up since the
@@ -249,6 +260,9 @@ impl Editor {
             pointer_at: Point::ORIGIN,
             right_pressed_at: Point::ORIGIN,
             context_menu: None,
+            image_menu: None,
+            image_press: None,
+            viewer: None,
             context_menu_blocks: false,
             image_files: RefCell::default(),
             svg_files: RefCell::default(),
@@ -427,6 +441,7 @@ impl Editor {
                 | EditorMsg::Key(keyboard::Event::KeyPressed { .. })
         ) {
             self.context_menu = None;
+            self.image_menu = None;
         }
         if matches!(msg, EditorMsg::Assets(AssetsMsg::Read(..))) {
             self.forget_image_files();
@@ -438,6 +453,7 @@ impl Editor {
         let shown = self.status.text().to_string();
         let task = self.handle(msg, prefs, effects);
         if press {
+            self.image_press = None;
             self.block_drag = self.page.active_block().or(self.page.selected_blocks().map(|b| b.0));
         }
         // A press on a rendered table: dragging onto other cells selects them.
@@ -669,6 +685,7 @@ impl Editor {
                 Task::none()
             }
             EditorMsg::RightClicked(target) => self.right_clicked(target),
+            EditorMsg::Image(msg) => self.image_message(msg, effects),
             EditorMsg::CloseContextMenu => {
                 self.context_menu = None;
                 Task::none()

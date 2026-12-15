@@ -16,6 +16,7 @@ mod chrome;
 mod document;
 mod heading;
 mod hit;
+mod image_menu;
 mod inline;
 mod rich;
 mod table_widths;
@@ -28,6 +29,7 @@ pub use hit::{HitInfo, caret_in, hit_test, piece_key};
 pub use table_widths::WidthCache;
 pub use theme::{BODY_SIZE, Palette, TEXT_LINE_HEIGHT, code_font, code_text_style, region_text_style};
 
+use super::modal::modal;
 use super::render::RenderCache;
 use super::{Editor, EditorMsg, EditorPrefs};
 use crate::app::arrow_cursor::arrow_cursor;
@@ -102,6 +104,9 @@ impl Editor {
         if let Some(at) = self.context_menu {
             layers = layers.push(self.context_menu_view(at, p));
         }
+        if let Some((at, image)) = self.image_menu {
+            layers = layers.push(self.image_menu_view(at, image, p));
+        }
         if let Some(pane) = &self.assets {
             if let Some(menu) = &pane.menu {
                 layers = layers.push(self.asset_menu_view(menu, p));
@@ -109,6 +114,10 @@ impl Editor {
             if let Some(drag) = pane.drag.as_ref().filter(|d| d.dragging) {
                 layers = layers.push(self.drag_label(drag, p));
             }
+        }
+        if let Some(viewer) = &self.viewer {
+            // Over everything, taking the keyboard from the page under it.
+            layers = layers.push(modal(viewer.view(self.window_size, p.bg), EditorMsg::Key));
         }
         if let Some(dialog) = self.dialogs.front() {
             layers = layers.push(dialog_view(dialog, p, self.id("rename")));

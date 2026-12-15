@@ -2898,6 +2898,7 @@ dependencies = [
  "proptest",
  "pulldown-cmark",
  "quick-xml 0.42.0",
+ "resvg",
  "rfd",
  "sha2",
  "syntect",

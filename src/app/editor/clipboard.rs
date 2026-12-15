@@ -24,6 +24,8 @@ pub trait ClipboardBackend: Send {
     /// Puts text on the clipboard, with HTML as its rich form when given.
     fn write(&mut self, text: &str, html: Option<&str>);
     fn read(&mut self) -> ClipboardContent;
+    /// Puts an image on the clipboard.
+    fn write_image(&mut self, image: PastedImage) -> Result<(), String>;
     /// The text alone.
     fn read_text(&mut self) -> Option<String> {
         self.read().text
@@ -53,6 +55,13 @@ impl ClipboardBackend for SystemClipboard {
         };
     }
 
+    fn write_image(&mut self, image: PastedImage) -> Result<(), String> {
+        let Some(c) = self.clipboard() else { return Err("The clipboard is not available.".into()) };
+        let data =
+            arboard::ImageData { width: image.width as usize, height: image.height as usize, bytes: image.rgba.into() };
+        c.set_image(data).map_err(|e| format!("failed to copy the image: {e}"))
+    }
+
     fn read(&mut self) -> ClipboardContent {
         let Some(c) = self.clipboard() else { return ClipboardContent::default() };
         let files = c.get().file_list().unwrap_or_default();
@@ -79,6 +88,11 @@ impl ClipboardBackend for MemoryClipboard {
     fn write(&mut self, text: &str, html: Option<&str>) {
         self.content =
             ClipboardContent { text: Some(text.to_string()), html: html.map(str::to_string), ..Default::default() };
+    }
+
+    fn write_image(&mut self, image: PastedImage) -> Result<(), String> {
+        self.content = ClipboardContent { image: Some(image), ..Default::default() };
+        Ok(())
     }
 
     fn read(&mut self) -> ClipboardContent {

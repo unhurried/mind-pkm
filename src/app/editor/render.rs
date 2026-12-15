@@ -12,6 +12,12 @@ use std::sync::{Arc, LazyLock};
 /// Iced's SVG loader resolves external image references by default. Parse
 /// document SVGs with that resolver disabled before handing them to Iced.
 pub(super) fn document_svg(bytes: &[u8]) -> Result<svg::Handle, String> {
+    let tree = svg_tree(bytes)?;
+    Ok(svg::Handle::from_memory(tree.to_string(&usvg::WriteOptions::default()).into_bytes()))
+}
+
+/// An SVG document of a page, parsed without reading what it refers to.
+pub(super) fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
     static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
         let mut fonts = usvg::fontdb::Database::new();
         fonts.load_system_fonts();
@@ -25,8 +31,7 @@ pub(super) fn document_svg(bytes: &[u8]) -> Result<svg::Handle, String> {
         fontdb: FONTS.clone(),
         ..usvg::Options::default()
     };
-    let tree = usvg::Tree::from_data(bytes, &options).map_err(|e| e.to_string())?;
-    Ok(svg::Handle::from_memory(tree.to_string(&usvg::WriteOptions::default()).into_bytes()))
+    usvg::Tree::from_data(bytes, &options).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

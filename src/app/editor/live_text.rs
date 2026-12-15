@@ -9,7 +9,9 @@ use super::address;
 use super::decoration;
 use super::flow::{self, Cluster, DECORATION_THICKNESS, Flow, Measured};
 use super::keys::Bind;
-use super::{EditorCommand, EditorMsg, RightClick};
+use super::page_image;
+use super::picture::{ImageLook, Picture};
+use super::{EditorCommand, EditorMsg, ImageMsg, RightClick};
 use crate::app::ime;
 use iced::advanced::Renderer as _;
 use iced::advanced::graphics::text::Paragraph;
@@ -17,7 +19,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::text::{self as core_text, Paragraph as _, Renderer as _};
 use iced::advanced::widget::{self, Tree, Widget, operation, tree};
-use iced::advanced::{Clipboard, Shell, image as core_image, input_method, mouse, svg as core_svg};
+use iced::advanced::{Clipboard, Shell, input_method, mouse, svg as core_svg};
 use iced::time::{Duration, Instant};
 use iced::widget::text::{LineHeight, Shaping, Wrapping};
 use iced::widget::text_editor::{Binding, KeyPress, Motion, Status};
@@ -88,14 +90,12 @@ pub enum RunKind {
         text: String,
         look: TextLook,
     },
+    /// An image of the page, written from `at` in the source.
     Image {
-        handle: core_image::Handle,
-        max_width: Option<f32>,
-    },
-    /// An SVG file shown as an image.
-    SvgFile {
-        handle: core_svg::Handle,
-        max_width: Option<f32>,
+        picture: Picture,
+        look: ImageLook,
+        at: usize,
+        link: Option<String>,
     },
     /// An SVG (a formula) of a size; `center`ed on the text, else on the
     /// baseline; `display` math in the middle of a line of its own.
@@ -136,6 +136,8 @@ pub struct LiveText<'a> {
     align_x: Alignment,
     cell_range_selected: bool,
     table_column_start: Option<f32>,
+    /// The widget edits a table's cell.
+    in_table: bool,
     /// The button is down from a press that began elsewhere (on the rendered
     /// block that became this one): moving the pointer selects from there.
     held: bool,
@@ -166,6 +168,7 @@ impl<'a> LiveText<'a> {
             align_x: Alignment::Start,
             cell_range_selected: false,
             table_column_start: None,
+            in_table: false,
             held: false,
             key_binding: Box::new(Binding::from_key_press),
         }
@@ -184,6 +187,7 @@ impl<'a> LiveText<'a> {
     }
 
     pub fn table_cell(mut self, align_x: Alignment, range_selected: bool, column_start: Option<f32>) -> Self {
+        self.in_table = true;
         self.align_x = align_x;
         self.cell_range_selected = range_selected;
         self.table_column_start = column_start;
@@ -547,19 +551,10 @@ impl LiveText<'_> {
                         .or_insert_with(|| shape(text, look.font, look.size, self.line_height, 0, false));
                     object_or_decoration(&run.shown, shaped.width, shaped.ascent, shaped.descent, false, false)
                 }
-                RunKind::Image { handle, max_width } => {
-                    let natural = core_image::Renderer::measure_image(renderer, handle)
-                        .map_or(Size::new(0.0, 0.0), |s| Size::new(s.width as f32, s.height as f32));
-                    let w = natural.width.min(max_width.unwrap_or(f32::INFINITY)).min(width.max(1.0));
-                    let h = if natural.width > 0.0 { natural.height * w / natural.width } else { 0.0 };
-                    object_or_decoration(&run.shown, w, h, 0.0, true, false)
-                }
-                RunKind::SvgFile { handle, max_width } => {
-                    let natural = core_svg::Renderer::measure_svg(renderer, handle);
-                    let natural = Size::new(natural.width as f32, natural.height as f32);
-                    let w = natural.width.min(max_width.unwrap_or(f32::INFINITY)).min(width.max(1.0));
-                    let h = if natural.width > 0.0 { natural.height * w / natural.width } else { 0.0 };
-                    object_or_decoration(&run.shown, w, h, 0.0, true, false)
+                RunKind::Image { picture, look, .. } => {
+                    let size = look.size(page_image::measure(renderer, picture), width);
+                    let frame = 2.0 * look.frame();
+                    object_or_decoration(&run.shown, size.width + frame, size.height + frame, 0.0, true, false)
                 }
                 RunKind::Svg { width: w, height: h, center, display, .. } => {
                     // A formula sits around the middle of the text's lowercase letters.
@@ -726,7 +721,14 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if let Some(p) = cursor.position_over(bounds) {
+                if let Some((at, link)) =
+                    cursor.position_over(bounds).and_then(|p| self.image_at(state, p - bounds.position()))
+                {
+                    state.focus = Some(Focus::now());
+                    state.last_click = None;
+                    shell.publish(EditorMsg::Image(ImageMsg::Pressed { at, link }));
+                    shell.capture_event();
+                } else if let Some(p) = cursor.position_over(bounds) {
                     let click = mouse::Click::new(p, mouse::Button::Left, state.last_click);
                     state.last_click = Some(click);
                     state.focus = Some(Focus::now());
@@ -755,7 +757,12 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
                 }
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
-                if let Some(p) = cursor.position_over(bounds) {
+                if let Some((at, _)) =
+                    cursor.position_over(bounds).and_then(|p| self.image_at(state, p - bounds.position()))
+                {
+                    shell.publish(EditorMsg::Image(ImageMsg::RightClicked(at)));
+                    shell.capture_event();
+                } else if let Some(p) = cursor.position_over(bounds) {
                     state.focus = Some(Focus::now());
                     state.preferred_x = None;
                     shell.publish(EditorMsg::RightClicked(RightClick::Live(hit(state, p))));
@@ -771,6 +778,11 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.dragging = false;
                 state.released = true;
+                if let Some((at, _)) =
+                    cursor.position_over(bounds).and_then(|p| self.image_at(state, p - bounds.position()))
+                {
+                    shell.publish(EditorMsg::Image(ImageMsg::Released(at)));
+                }
             }
             Event::InputMethod(event) => match event {
                 input_method::Event::Opened | input_method::Event::Closed => {
@@ -909,7 +921,7 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
                             }
                         }
                     }
-                    RunKind::Image { handle, .. } => {
+                    RunKind::Image { picture, look, .. } => {
                         if let Measured::Object { ascent, .. } | Measured::Decoration { ascent, .. } =
                             state.items[f.item]
                         {
@@ -917,12 +929,7 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
                                 Point::new(origin.x + f.x, origin.y + line.baseline - ascent),
                                 Size::new(f.width, ascent),
                             );
-                            core_image::Renderer::draw_image(
-                                renderer,
-                                core_image::Image::new(handle.clone()),
-                                r,
-                                *viewport,
-                            );
+                            page_image::draw(renderer, picture, r, look.frame(), *viewport);
                         }
                     }
                     RunKind::Svg { handle, height, .. } => {
@@ -932,17 +939,6 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
                             let r = Rectangle::new(
                                 Point::new(origin.x + f.x, origin.y + line.baseline - ascent),
                                 Size::new(f.width, *height),
-                            );
-                            core_svg::Renderer::draw_svg(renderer, core_svg::Svg::new(handle.clone()), r, *viewport);
-                        }
-                    }
-                    RunKind::SvgFile { handle, .. } => {
-                        if let Measured::Object { ascent, .. } | Measured::Decoration { ascent, .. } =
-                            state.items[f.item]
-                        {
-                            let r = Rectangle::new(
-                                Point::new(origin.x + f.x, origin.y + line.baseline - ascent),
-                                Size::new(f.width, ascent),
                             );
                             core_svg::Renderer::draw_svg(renderer, core_svg::Svg::new(handle.clone()), r, *viewport);
                         }
@@ -964,17 +960,40 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
 
     fn mouse_interaction(
         &self,
-        _tree: &Tree,
-        _layout: Layout<'_>,
-        _cursor: mouse::Cursor,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
-        mouse::Interaction::None
+        let state = tree.state.downcast_ref::<State>();
+        let over = cursor.position_over(layout.bounds()).map(|p| p - layout.bounds().position());
+        match over.and_then(|p| self.image_at(state, p)) {
+            Some(_) => mouse::Interaction::Pointer,
+            None => mouse::Interaction::None,
+        }
     }
 }
 
 impl LiveText<'_> {
+    /// The image under a point of the layout: where it is written, and its
+    /// link. The offsets in a table's cell are its own, so its images are
+    /// only text there.
+    fn image_at(&self, state: &State, p: iced::Vector) -> Option<(usize, Option<String>)> {
+        if self.in_table {
+            return None;
+        }
+        let line = state.flow.lines.iter().find(|l| p.y >= l.top && p.y < l.top + l.height)?;
+        line.frags.iter().find_map(|f| {
+            let RunKind::Image { at, link, .. } = &self.runs.get(f.item)?.kind else { return None };
+            let (Measured::Object { ascent, .. } | Measured::Decoration { ascent, .. }) = state.items[f.item] else {
+                return None;
+            };
+            let image = Rectangle::new(Point::new(f.x, line.baseline - ascent), Size::new(f.width, ascent));
+            image.contains(Point::new(p.x, p.y)).then(|| (*at, link.clone()))
+        })
+    }
+
     /// The link under a point of the layout.
     fn link_at(&self, state: &State, p: iced::Vector) -> Option<(String, usize)> {
         let line = state.flow.lines.iter().find(|l| p.y >= l.top && p.y < l.top + l.height)?;

@@ -40,7 +40,7 @@ pub(super) fn paragraph_view<'a>(
         if only_images && line.iter().any(|i| matches!(i, Inline::Image { .. })) {
             for i in line {
                 if let Inline::Image { .. } = i {
-                    col = col.push(image_view(i, ctx, width, block));
+                    col = col.push(image_view(i, ctx));
                 }
             }
             continue;
@@ -65,7 +65,7 @@ pub(super) fn paragraph_view<'a>(
                 }
                 Inline::Image { .. } => {
                     flow = flush(&mut texts, flow);
-                    flow = flow.push(image_view(i, ctx, width, block));
+                    flow = flow.push(image_view(i, ctx));
                 }
                 Inline::Embed { tag, src, .. } => {
                     flow = flush(&mut texts, flow);

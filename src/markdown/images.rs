@@ -3,6 +3,7 @@
 //! defines for them, and inserting images: copying them next to the page
 //! and writing the path to them.
 
+use super::content;
 use crate::paths;
 use std::path::{Path, PathBuf};
 
@@ -238,8 +239,10 @@ pub fn rename_destinations(page: &Path, text: &str, old: &Path, new_name: &str) 
     let mut count = 0;
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
-    for range in inline_destination_ranges(text) {
-        if let Some(renamed) = renamed_destination(page, &text[range.clone()], old, new_name) {
+    for (range, written) in inline_destination_ranges(text) {
+        let dest = written.read(&text[range.clone()]);
+        if let Some(renamed) = renamed_destination(page, &dest, old, new_name) {
+            let renamed = written.write(text, &range, renamed);
             out.push_str(&text[pos..range.start]);
             out.push_str(&renamed);
             pos = range.end;
@@ -263,7 +266,7 @@ pub(crate) fn rename_page_references(
     let new_name = paths::file_stem(new_page);
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
-    let mut ranges: Vec<_> = inline_destination_ranges(text).into_iter().map(|r| (r, false)).collect();
+    let mut ranges = inline_destination_ranges(text);
     // A reference-style link stores its destination at the definition.
     for (_, definition) in pulldown_cmark::Parser::new(text).reference_definitions().iter() {
         let source = &text[definition.span.clone()];
@@ -272,25 +275,21 @@ pub(crate) fn rename_page_references(
         let dest = tail.strip_prefix('<').unwrap_or(tail);
         if !definition.dest.is_empty() && dest.starts_with(definition.dest.as_ref()) {
             let start = definition.span.end - dest.len();
-            ranges.push((start..start + definition.dest.len(), !tail.starts_with('<')));
+            let written = if tail.starts_with('<') { Written::Inline } else { Written::BareDefinition };
+            ranges.push((start..start + definition.dest.len(), written));
         }
     }
     ranges.sort_by_key(|(range, _)| range.start);
-    for (range, bare_definition) in ranges {
+    for (range, written) in ranges {
         if range.start < pos {
             continue;
         }
         append_filename_mentions(&mut out, &text[pos..range.start], &old_name, &new_name);
-        let dest = &text[range.clone()];
-        let renamed = files.iter().find_map(|(old, new)| renamed_destination(page, dest, old, new));
+        let dest = written.read(&text[range.clone()]);
+        let renamed = files.iter().find_map(|(old, new)| renamed_destination(page, &dest, old, new));
         match renamed {
-            Some(link) if bare_definition && link.contains(char::is_whitespace) => {
-                out.push('<');
-                out.push_str(&link);
-                out.push('>');
-            }
-            Some(link) => out.push_str(&link),
-            None => out.push_str(dest),
+            Some(link) => out.push_str(&written.write(text, &range, link)),
+            None => out.push_str(&text[range.clone()]),
         }
         pos = range.end;
     }
@@ -319,13 +318,62 @@ fn append_filename_mentions(out: &mut String, text: &str, old_name: &str, new_na
     out.push_str(&text[pos..]);
 }
 
-fn inline_destination_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+/// How a destination is written.
+#[derive(Debug, Clone, Copy)]
+enum Written {
+    /// In `[...](...)`, or between `<>`.
+    Inline,
+    /// In a reference definition without `<>`.
+    BareDefinition,
+    /// The `src` of an `<img>`.
+    Attribute,
+}
+
+impl Written {
+    fn read(self, source: &str) -> String {
+        match self {
+            Written::Attribute => content::decode_entities(source),
+            _ => source.to_string(),
+        }
+    }
+
+    /// `dest` to be written over `range` of `text`.
+    fn write(self, text: &str, range: &std::ops::Range<usize>, dest: String) -> String {
+        match self {
+            Written::Inline => dest,
+            Written::BareDefinition if dest.contains(char::is_whitespace) => format!("<{dest}>"),
+            Written::BareDefinition => dest,
+            Written::Attribute => {
+                let escaped = super::image_tag::escape_attr(&dest).replace('\'', "&#39;");
+                let quoted = text[..range.start].ends_with(['"', '\'']);
+                if !quoted && escaped.contains(char::is_whitespace) { format!("\"{escaped}\"") } else { escaped }
+            }
+        }
+    }
+}
+
+/// The `src` values of the `<img>` tags in the HTML at `html`.
+fn img_src_ranges(text: &str, html: std::ops::Range<usize>, out: &mut Vec<(std::ops::Range<usize>, Written)>) {
+    for (at, _) in text[html.clone()].match_indices('<') {
+        let at = html.start + at;
+        let Some(tag) = content::img_tag(&text[at..html.end]) else { continue };
+        if let Some(src) = tag.attrs.iter().find(|a| a.name == "src") {
+            out.push((at + src.value_range.start..at + src.value_range.end, Written::Attribute));
+        }
+    }
+}
+
+fn inline_destination_ranges(text: &str) -> Vec<(std::ops::Range<usize>, Written)> {
     use pulldown_cmark::{Event, Tag};
     let doc = super::parse::Document::parse(text);
     let mut ranges = Vec::new();
     for (event, range) in &doc.events {
         let dest = match event {
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => dest_url.as_ref(),
+            Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
+                img_src_ranges(text, range.clone(), &mut ranges);
+                continue;
+            }
             _ => continue,
         };
         let src = &text[range.clone()];
@@ -338,10 +386,10 @@ fn inline_destination_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
             continue;
         };
         let start = range.start + at;
-        ranges.push(start..start + dest.len());
+        ranges.push((start..start + dest.len(), Written::Inline));
     }
-    ranges.sort_by_key(|r| r.start);
-    ranges.dedup_by_key(|r| r.start);
+    ranges.sort_by_key(|(r, _)| r.start);
+    ranges.dedup_by_key(|(r, _)| r.start);
     ranges
 }
 
@@ -615,5 +663,52 @@ mod tests {
         assert!(is_data_url(" data:image/gif;base64,R0lG"));
         assert!(!is_data_url("data"));
         assert_eq!(local_path(Path::new("/d/p.md"), "data:image/png;base64,iVBO", None), None);
+    }
+}
+
+#[cfg(test)]
+mod img_tag_rename_tests {
+    use super::*;
+
+    #[test]
+    fn renaming_an_asset_rewrites_img_tags_and_keeps_the_rest_of_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("Trip.md");
+        let old = dir.path().join("Trip.assets").join("map.png");
+        let text = "<img src=\"Trip.assets/map.png\" alt=\"Trip.assets/map.png\" style=\"zoom:50%;\" />\n\n\
+                    a <IMG alt=x src='./Trip.assets/map.png'> ![](Trip.assets/map.png)\n\n\
+                    > <img src=Trip.assets/map.png>\n\n`<img src=\"Trip.assets/map.png\">`\n";
+        let (out, count) = rename_destinations(&page, text, &old, "route.png");
+        assert_eq!(count, 4);
+        assert_eq!(
+            out,
+            "<img src=\"Trip.assets/route.png\" alt=\"Trip.assets/map.png\" style=\"zoom:50%;\" />\n\n\
+             a <IMG alt=x src='./Trip.assets/route.png'> ![](Trip.assets/route.png)\n\n\
+             > <img src=Trip.assets/route.png>\n\n`<img src=\"Trip.assets/map.png\">`\n"
+        );
+    }
+
+    #[test]
+    fn renaming_an_asset_reads_and_writes_character_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("Trip.md");
+        let old = dir.path().join("Trip.assets").join("A&B.png");
+        let text = "<img src=\"Trip.assets/A&amp;B.png\" />\n";
+        let (out, _) = rename_destinations(&page, text, &old, "C&D.png");
+        assert_eq!(out, "<img src=\"Trip.assets/C&amp;D.png\" />\n");
+    }
+
+    #[test]
+    fn renaming_a_page_rewrites_img_tags_with_escaped_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let (page, new_page) = (dir.path().join("My Page.md"), dir.path().join("New Page.md"));
+        let out = rename_page_references(
+            &page,
+            &dir.path().join("My Page.assets"),
+            &new_page,
+            &dir.path().join("New Page.assets"),
+            "<img src=\"My%20Page.assets/a.png\" />\n",
+        );
+        assert_eq!(out, "<img src=\"New%20Page.assets/a.png\" />\n");
     }
 }
