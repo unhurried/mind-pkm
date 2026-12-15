@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.41.0](https://github.com/unhurried/mind-pkm/compare/v0.40.0...v0.41.0) (2026-12-15)
+
+### Features
+
+* feat(editor): enlarge, copy, resize and frame images in the page view ([f9cde05](https://github.com/unhurried/mind-pkm/commit/f9cde05))
+
 ## [0.40.0](https://github.com/unhurried/mind-pkm/compare/v0.39.6...v0.40.0) (2026-12-14)
 
 ### Features
