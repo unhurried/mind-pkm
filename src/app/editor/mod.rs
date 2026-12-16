@@ -77,6 +77,7 @@ use page::Page;
 use prefs::DEFAULT_WINDOW;
 pub use prefs::EditorPrefs;
 pub use render::{RenderCache, RenderKey};
+pub use scroll::reveal_box;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};

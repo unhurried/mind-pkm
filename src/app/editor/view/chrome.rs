@@ -97,7 +97,7 @@ impl Editor {
     }
 
     pub(super) fn menu_bar(&self, p: Palette) -> Element<'_, EditorMsg> {
-        ui::menu_bar(MENUS, self.menu, p.menu(), EditorMsg::Menu)
+        ui::menu_bar(MENUS, self.menu, p.menu(), EditorMsg::Menu, None)
     }
 
     pub(super) fn menu_dropdown(&self, index: usize, p: Palette, prefs: &EditorPrefs) -> Element<'_, EditorMsg> {

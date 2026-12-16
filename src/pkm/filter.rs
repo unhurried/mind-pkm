@@ -5,13 +5,14 @@ use chrono::NaiveDate;
 use std::collections::HashSet;
 
 pub const FILTER_HELP_MESSAGE: &str =
-    "Command:\n  [a] show all\n  [t] show todo list\n  [d] due today or overdue\n  (empty) hide archive";
+    "Command:\n  [a] show all\n  [t] show todo list\n  [d] due today or overdue\n  (empty) hide archive and ToDo";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Filter {
     /// `a`: every node.
     All,
-    /// Empty command (the default filter): anything under a node named `archive` is hidden.
+    /// Empty command (the default filter): nodes named `archive` and root >
+    /// ToDo (which the Tasks view shows) are hidden, with all below them.
     HideArchive,
     /// `t`: root > ToDo with its ancestors and descendants.
     ToDo,
@@ -35,7 +36,7 @@ impl Filter {
     pub fn label(&self) -> String {
         match self {
             Filter::All => "show all".into(),
-            Filter::HideArchive => "hide archive".into(),
+            Filter::HideArchive => "hide archive and ToDo".into(),
             Filter::ToDo => "todo list".into(),
             Filter::Due(_) => "due today or overdue".into(),
             Filter::Keyword(k) => format!("\"{k}\""),
@@ -45,8 +46,10 @@ impl Filter {
     fn matches(&self, map: &MindMap, id: NodeId) -> bool {
         match self {
             Filter::All => true,
-            Filter::HideArchive => !std::iter::once(id).chain(map.ancestors(id)).any(|n| is_archive(map, n)),
-            Filter::ToDo => map.parent(id) == Some(map.root()) && map.text(id) == super::TODO_NODE_NAME,
+            Filter::HideArchive => {
+                !std::iter::once(id).chain(map.ancestors(id)).any(|n| is_archive(map, n) || is_todo(map, n))
+            }
+            Filter::ToDo => is_todo(map, id),
             Filter::Due(today) => super::due_date_of(&map.text(id)).is_some_and(|d| d <= *today),
             Filter::Keyword(k) => map.text(id).to_lowercase().contains(k.as_str()),
         }
@@ -56,7 +59,7 @@ impl Filter {
     /// parent is hidden is shown under its nearest visible ancestor.
     pub fn visible(&self, map: &MindMap) -> HashSet<NodeId> {
         let mut visible = match self {
-            Filter::HideArchive => outside_archives(map),
+            Filter::HideArchive => outside_archives_and_todo(map),
             _ => self.matching_with_relatives(map),
         };
         visible.insert(map.root());
@@ -82,13 +85,13 @@ impl Filter {
     }
 }
 
-/// Every node that neither is nor lies under a node named `archive`: the
-/// walk doesn't enter an archive's subtree at all.
-fn outside_archives(map: &MindMap) -> HashSet<NodeId> {
+/// Every node that neither is nor lies under a node named `archive` or root >
+/// ToDo: the walk doesn't enter their subtrees at all.
+fn outside_archives_and_todo(map: &MindMap) -> HashSet<NodeId> {
     let mut visible = HashSet::new();
     let mut stack = vec![map.root()];
     while let Some(n) = stack.pop() {
-        if !is_archive(map, n) {
+        if !is_archive(map, n) && !is_todo(map, n) {
             visible.insert(n);
             stack.extend(map.children(n));
         }
@@ -96,7 +99,12 @@ fn outside_archives(map: &MindMap) -> HashSet<NodeId> {
     visible
 }
 
-fn is_archive(map: &MindMap, id: NodeId) -> bool {
+/// Whether the node is root > ToDo.
+fn is_todo(map: &MindMap, id: NodeId) -> bool {
+    map.parent(id) == Some(map.root()) && map.text_ref(id) == super::TODO_NODE_NAME
+}
+
+pub(super) fn is_archive(map: &MindMap, id: NodeId) -> bool {
     map.text(id).to_lowercase() == "archive"
 }
 
@@ -147,6 +155,8 @@ mod tests {
             };
             parents.push(m.add_child(parent, &text));
         }
+        let todo = m.add_child(r, "ToDo");
+        m.add_child(todo, "24/05/01 item");
         let today = NaiveDate::from_ymd_opt(2024, 5, 5).unwrap();
         for command in ["", "a", "t", "d", "key", "archive", "node 1", "none"] {
             let f = Filter::parse(command, today);
@@ -158,12 +168,26 @@ mod tests {
     }
 
     #[test]
+    fn only_the_roots_todo_is_hidden_by_default() {
+        let mut m = MindMap::new("root");
+        let r = m.root();
+        let project = m.add_child(r, "Project");
+        let nested = m.add_child(project, "ToDo");
+        let item = m.add_child(nested, "item");
+        let v = Filter::HideArchive.visible(&m);
+        assert!(v.contains(&nested) && v.contains(&item));
+        assert_eq!(Filter::HideArchive.label(), "hide archive and ToDo");
+    }
+
+    #[test]
     fn filters() {
         let (m, n) = map();
         let today = NaiveDate::from_ymd_opt(2024, 5, 10).unwrap();
         let [todo, item, proj, archive, old, future] = n[..] else { panic!() };
         let v = Filter::parse("", today).visible(&m);
-        assert!(v.contains(&proj) && !v.contains(&archive) && !v.contains(&old) && v.contains(&todo));
+        assert!(v.contains(&proj) && !v.contains(&archive) && !v.contains(&old));
+        // ToDo is shown in the Tasks view.
+        assert!(!v.contains(&todo) && !v.contains(&item));
         let v = Filter::parse("t", today).visible(&m);
         assert!(v.contains(&todo) && v.contains(&item) && !v.contains(&proj));
         let v = Filter::parse("d", today).visible(&m);

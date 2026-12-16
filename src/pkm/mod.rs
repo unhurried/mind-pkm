@@ -9,6 +9,8 @@ pub mod assets;
 pub mod commands;
 pub mod filter;
 pub mod next_steps;
+pub mod steps;
+pub mod tasks;
 
 use crate::markdown::page::strip_bom;
 #[cfg(test)]

@@ -25,8 +25,13 @@ impl App {
             return Task::none();
         }
         let mut effects = Vec::new();
+        let dirty = editor.page.is_dirty();
         let task = editor.update(msg, &self.editor_prefs, &mut effects).map(move |m| Message::Editor(id, m));
+        let saved = dirty && !editor.page.is_dirty();
         let mut tasks = vec![task, self.request_renders()];
+        if saved && self.tasks.shown {
+            tasks.push(self.read_pages());
+        }
         for effect in effects {
             tasks.push(self.editor_effect(id, effect));
         }

@@ -5,8 +5,8 @@
 //! editor of that window first. `App::update` handles a map message, then
 //! recomputes the layout. The handling itself lives with its topic: documents
 //! (`file`), dialogs (`dialog`), commands (`command`), keyboard input (`keys`),
-//! scrolling and zooming (`viewport`), the search panel (`search_panel`) and
-//! the editor windows (`editors`); `doc` holds an open map and its edits.
+//! scrolling and zooming (`viewport`), the search panel (`search_panel`), the
+//! Tasks view (`tasks`) and the editor windows (`editors`); `doc` holds an open map and its edits.
 
 mod after_draw;
 mod arrow_cursor;
@@ -32,6 +32,7 @@ mod right_press;
 mod scroll_watch;
 mod search_panel;
 pub mod settings;
+mod tasks;
 mod ui;
 mod view;
 mod viewport;
@@ -60,6 +61,7 @@ use settings::WindowGeometry;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use tasks::{TaskMsg, TaskView};
 use viewport::MapViewport;
 
 /// The periodic Next Steps / search index refresh runs at most this often, and
@@ -154,7 +156,8 @@ impl WindowEvent {
             WindowEvent::Resized(size) => MapMsg::WindowResized(size),
             WindowEvent::Moved(position) => MapMsg::WindowMoved(position),
             WindowEvent::CloseRequested => MapMsg::CloseRequested,
-            WindowEvent::FileDropped(_) | WindowEvent::Focused | WindowEvent::Rescaled(_) => return None,
+            WindowEvent::Focused => MapMsg::Focused,
+            WindowEvent::FileDropped(_) | WindowEvent::Rescaled(_) => return None,
         })
     }
 
@@ -215,6 +218,8 @@ pub enum MapMsg {
         minimized: bool,
     },
     CloseRequested,
+    /// The window got the keyboard.
+    Focused,
     Tick,
     /// An action of the text box of the node being edited.
     NodeEdit(text_editor::Action),
@@ -229,9 +234,12 @@ pub enum MapMsg {
     DialogDiscard,
     FileChosen(FileAction, Option<PathBuf>),
     NextStepsComputed(u64, Box<next_steps::Update>),
+    /// The pages were read for the Tasks view: the same without the search index.
+    PagesRead(u64, Box<next_steps::Update>),
     IndexUpdated(Result<(), String>),
     ClipboardRead(Option<String>),
     Search(SearchMsg),
+    Tasks(TaskMsg),
 }
 
 impl MapMsg {
@@ -242,6 +250,7 @@ impl MapMsg {
             self,
             MapMsg::MapScrolled(_)
                 | MapMsg::ZoomWheel(..)
+                | MapMsg::Focused
                 | MapMsg::Tick
                 | MapMsg::Menu(_)
                 | MapMsg::RightPressedAt(_)
@@ -315,6 +324,7 @@ pub struct App {
     status: Status,
     /// A node drag, armed by a press on a selected node.
     drag: Option<NodeDrag>,
+    tasks: TaskView,
     /// Removes every file the application deletes: the pages and directories
     /// of PKM Delete and the items the editors' assets panes delete.
     remover: Remover,
@@ -366,6 +376,7 @@ impl App {
             ..window_settings(window.size, window.position, window.maximized)
         });
         self.main_window = id;
+        (self.tasks.shown, self.tasks.list) = (settings::tasks_shown(), settings::task_list());
         let explicit = initial.is_some();
         let task = match initial.or_else(settings::last_file) {
             Some(path) if explicit || path.exists() => self.open_path(path),
@@ -401,6 +412,7 @@ impl App {
             clipboard: None,
             status: Status::default(),
             drag: None,
+            tasks: TaskView::default(),
             remover,
         }
     }
@@ -470,7 +482,7 @@ impl App {
             } else {
                 Subscription::none()
             },
-            if self.drag.is_some() { drag::drag_events() } else { Subscription::none() },
+            if self.drag.is_some() || self.tasks.drag_armed() { drag::drag_events() } else { Subscription::none() },
             editor::subscription(&self.editors),
         ])
     }
@@ -536,8 +548,13 @@ impl App {
         // Keep the focused node (or, after a move among siblings, its parent)
         // in place on screen when the layout shifts around it.
         let (focus_anchor, parent_anchor) = (self.focus_anchor(false), self.focus_anchor(true));
+        let on_tasks = self.tasks.shown;
         let task = self.handle(message);
         self.relayout();
+        // The map isn't shown, or just came back where it was left.
+        if on_tasks || self.tasks.shown {
+            return Task::batch([task, self.tasks_updated()]);
+        }
         let anchor = if std::mem::take(&mut self.viewport.keep_parent_in_place) { parent_anchor } else { focus_anchor };
         let mut tasks = vec![task, self.keep_in_place(anchor)];
         if reveal {
@@ -570,7 +587,7 @@ impl App {
             MapMsg::MapRightClicked => {
                 self.menu = None;
                 if self.doc.is_some() {
-                    self.context_menu = Some(MapContextMenu { at: self.right_pressed_at, on_node: false });
+                    self.context_menu = Some(MapContextMenu { at: self.right_pressed_at, of: MenuOf::Map });
                 }
                 Task::none()
             }
@@ -610,11 +627,11 @@ impl App {
             }
             MapMsg::NodeDragEnd => {
                 self.drag_end();
-                Task::none()
+                if self.tasks.drag_armed() { self.on_task_msg(TaskMsg::DragEnd) } else { Task::none() }
             }
             MapMsg::NodeDragCancel => {
                 self.drag = None;
-                Task::none()
+                self.on_task_msg(TaskMsg::DragCancel)
             }
             MapMsg::MapScrolled(visible) => {
                 self.map_scrolled(visible);
@@ -628,6 +645,8 @@ impl App {
                 Task::none()
             }
             MapMsg::CloseRequested => self.guard_unsaved(AfterUnsaved::Exit),
+            MapMsg::Focused if self.tasks.shown => self.read_pages(),
+            MapMsg::Focused => Task::none(),
             MapMsg::Tick => {
                 let pages = self.editors_tick();
                 let due = self.doc.as_ref().is_some_and(|d| d.refresh_due(UPDATE_INTERVAL));
@@ -650,16 +669,15 @@ impl App {
             MapMsg::DialogSave => self.dialog_save(),
             MapMsg::DialogDiscard => self.dialog_discard(),
             MapMsg::FileChosen(action, path) => self.file_chosen(action, path),
-            MapMsg::NextStepsComputed(generation, update) => {
-                self.next_steps_computed(generation, &update);
-                Task::none()
-            }
+            MapMsg::NextStepsComputed(generation, update) => self.next_steps_computed(generation, &update),
+            MapMsg::PagesRead(generation, update) => self.pages_read(generation, &update),
             MapMsg::IndexUpdated(result) => {
                 self.index_updated(result);
                 Task::none()
             }
             MapMsg::ClipboardRead(text) => self.paste(text),
             MapMsg::Search(msg) => self.on_search(msg),
+            MapMsg::Tasks(msg) => self.on_task_msg(msg),
         }
     }
 
@@ -697,16 +715,28 @@ impl App {
         } else {
             doc.select(vec![id]);
         }
-        self.context_menu = Some(MapContextMenu { at: self.right_pressed_at, on_node: true });
+        self.context_menu = Some(MapContextMenu { at: self.right_pressed_at, of: MenuOf::Node });
     }
 }
 
-/// A right-click menu of the map: where it opens, and whether it is a node's
-/// (else empty map space's).
+/// A right-click menu of the map window: where it opens, and what it is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MapContextMenu {
     pub at: Point,
-    pub on_node: bool,
+    pub of: MenuOf,
+}
+
+/// What was right-clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuOf {
+    Node,
+    /// Empty map space.
+    Map,
+    Task,
+    /// The heading of a page in the list of all Next Steps.
+    Page,
+    /// Another heading, or the space beside the tasks.
+    TaskList,
 }
 
 /// A status bar message, shown for a while ([`STATUS_TIME`]) or until it is

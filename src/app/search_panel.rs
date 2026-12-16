@@ -267,13 +267,23 @@ impl App {
             self.search.status = format!("no node links to this file: {}", self.search.hits[i].relative_path);
             return Task::none();
         };
-        // A filter hiding the node would leave nothing to select.
-        if !doc.filter().visible(doc.map()).contains(&node) {
+        self.search.status = format!("selected: {}", pkm::node_path_text(doc.map(), node));
+        self.show_nodes(vec![node])
+    }
+
+    /// Shows the map with these nodes (at least one) selected, the last one
+    /// centered.
+    pub(super) fn show_nodes(&mut self, nodes: Vec<NodeId>) -> Task<Message> {
+        let switched = self.show_tasks(false);
+        let Some(doc) = &mut self.doc else { return Task::none() };
+        // A filter hiding one of them would leave nothing to select.
+        let visible = doc.filter().visible(doc.map());
+        if nodes.iter().any(|n| !visible.contains(n)) {
             doc.set_filter(Filter::All);
         }
-        doc.reveal(node);
-        self.search.status = format!("selected: {}", pkm::node_path_text(doc.map(), node));
+        nodes.iter().for_each(|&n| doc.reveal(n));
+        doc.select(nodes);
         self.relayout();
-        self.center_on_focus()
+        Task::batch([switched, self.center_on_focus()])
     }
 }

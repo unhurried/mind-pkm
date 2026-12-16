@@ -35,9 +35,19 @@ pub(crate) fn stage_page(
     text: &str,
     permissions: std::fs::Permissions,
 ) -> std::io::Result<tempfile::NamedTempFile> {
+    stage(path, format!("{BOM}{text}").as_bytes(), permissions)
+}
+
+/// A temporary file next to `path` holding `bytes`, to be put in its place.
+pub(crate) fn stage(
+    path: &Path,
+    bytes: &[u8],
+    permissions: std::fs::Permissions,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write;
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let staged = tempfile::NamedTempFile::new_in(parent)?;
-    write_page_to(staged.as_file(), text)?;
+    staged.as_file().write_all(bytes)?;
     staged.as_file().set_permissions(permissions)?;
     staged.as_file().sync_all()?;
     Ok(staged)

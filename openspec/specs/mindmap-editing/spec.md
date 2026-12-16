@@ -142,11 +142,22 @@ Cut and copy (Ctrl+X / Ctrl+C) SHALL put the selected subtrees on an internal cl
 - **THEN** a node `a` with a child `b` is added under the selected node
 
 ### Requirement: Undo
-Every change to the map, including changes made by PKM commands, SHALL be undoable with Ctrl+Z and redoable with Ctrl+Y (or Ctrl+Shift+Z), at least 100 steps back, and Undo and Redo SHALL select the nodes that were selected at that point. Changes to files in the document directory are not undone; renaming a page or directory with Edit (F2) therefore ends the undo history, so that Undo and Redo never bring back a map naming the files as they were.
+Every change to the map, including changes made by PKM commands, SHALL be undoable with Ctrl+Z and redoable with Ctrl+Y (or Ctrl+Shift+Z), at least 100 steps back, and Undo and Redo SHALL select the nodes that were selected at that point.
+
+#### Scenario: Undo and Redo
+- **WHEN** a selected node is deleted, another node is selected, and Ctrl+Z and then Ctrl+Y are pressed
+- **THEN** the node is back and selected after Ctrl+Z, and gone again after Ctrl+Y
+
+### Requirement: Undo and files
+Changes to files in the document directory SHALL NOT be undone, except those made to tasks in the Tasks view (see task-view, Undoing changes to tasks). Renaming a page or directory with Edit (F2) SHALL therefore end the undo history, so that Undo and Redo never bring back a map naming the files as they were.
 
 #### Scenario: Undo after renaming a page
 - **WHEN** a page node is renamed with F2 and Ctrl+Z is pressed
 - **THEN** the node, its link and the ToDo items keep the new name, matching the renamed files
+
+#### Scenario: Undoing a task on the map
+- **WHEN** a task is completed in the Tasks view, the map is shown and Ctrl+Z is pressed
+- **THEN** the task is back on the map and in its page
 
 ### Requirement: Undo and the Next Steps refresh
 The Next Steps refresh SHALL NOT be an undo step: its changes SHALL be kept by Undo and Redo, which take back the user's own changes only.

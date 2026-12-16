@@ -1,0 +1,1111 @@
+//! The Tasks view: the ToDo list and the Next Steps of all pages, shown in
+//! the map window in place of the map, and the commands for tasks.
+//!
+//! What a task is and how its copies on the map change is in `pkm::tasks`,
+//! how its line in a page changes in `pkm::steps`. Here a change goes through
+//! both: the page is written first (its open editors saved before and read
+//! again after), then the map is changed as one undo step that carries the
+//! changes of the pages, and the pages are read again in the background.
+
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use super::command::{Command, TaskCommand, open_link_url};
+use super::dialog::{ConfirmAction, InputAction};
+use super::doc::Doc;
+use super::search_panel::PanelFocus;
+use super::ui::{self, ContextEntry};
+use super::view::{MAP_MENU, MENUS, NODE_MENU};
+use super::{App, MapContextMenu, MapMsg, MenuOf, Message, blocking, editor, settings};
+use crate::mindmap::{MindMap, NodeId};
+use crate::pkm::next_steps::{self, PageSteps};
+use crate::pkm::steps::{self, CannotChange, PageChange, PageEdit, Step};
+use crate::pkm::tasks::{self, Heading, MoveTo, PageItem, Section, TaskId};
+use crate::pkm::{self, page_file};
+use crate::{markdown, paths};
+use chrono::Local;
+use iced::keyboard::{Key, key::Named};
+use iced::widget::operation;
+use iced::{Point, Task};
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+/// The ids of the scrollable list and of the focused task's row in it.
+const TASKS_SCROLL_ID: &str = "tasks";
+const FOCUSED_ROW_ID: &str = "focused-task";
+/// How far the pointer has to move before a press becomes a drag.
+const DRAG_THRESHOLD: f32 = 4.0;
+/// How many of the lines deleted with a task the question shows.
+const MAX_LINES_SHOWN: usize = 12;
+
+/// The lists of the Tasks view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaskList {
+    #[default]
+    ToDo,
+    All,
+}
+
+/// A message of the Tasks view.
+#[derive(Debug, Clone)]
+pub enum TaskMsg {
+    List(TaskList),
+    Clicked(TaskId),
+    DoubleClicked(TaskId),
+    RightClicked(TaskId),
+    CheckClicked(TaskId),
+    /// A click on the name of a task's page.
+    PageClicked(TaskId),
+    HeadingClicked(Heading),
+    HeadingRightClicked(Heading),
+    SpaceRightClicked,
+    /// The pointer moved after a press on a task (until it is a drag).
+    DragMove(Point),
+    /// The pointer came over a task while one is dragged.
+    DragOver(TaskId),
+    DragEnd,
+    DragCancel,
+}
+
+/// How one of the lists is shown: what is selected, and where it is scrolled.
+#[derive(Debug, Default)]
+struct Place {
+    selection: Vec<TaskId>,
+    /// The task the keys move from; among the selected ones.
+    focus: Option<TaskId>,
+    /// Where a range selected with Shift starts.
+    anchor: Option<TaskId>,
+    /// The heading selected (instead of tasks).
+    heading: Option<Heading>,
+    /// The tasks shown (not folded away), as last listed.
+    order: Vec<TaskId>,
+    scroll: Cell<f32>,
+}
+
+impl Place {
+    fn select(&mut self, ids: Vec<TaskId>) {
+        self.focus = ids.last().cloned();
+        self.anchor = self.focus.clone();
+        self.selection = ids;
+        self.heading = None;
+    }
+
+    /// Selects the tasks from the anchor to `id`.
+    fn select_to(&mut self, id: TaskId) {
+        let at = |id: &TaskId| self.order.iter().position(|o| o == id);
+        match (self.anchor.as_ref().and_then(at), at(&id)) {
+            (Some(from), Some(to)) => {
+                self.selection = self.order[from.min(to)..=from.max(to)].to_vec();
+                self.focus = Some(id);
+                self.heading = None;
+            }
+            _ => self.select(vec![id]),
+        }
+    }
+
+    fn toggle(&mut self, id: TaskId) {
+        match self.selection.iter().position(|s| *s == id) {
+            Some(i) => {
+                self.selection.remove(i);
+                self.focus = self.selection.last().cloned();
+            }
+            None => {
+                self.selection.push(id.clone());
+                self.focus = Some(id.clone());
+            }
+        }
+        self.anchor = Some(id);
+        self.heading = None;
+    }
+
+    /// An item of a page has another text now: it stays selected.
+    fn renamed(&mut self, from: &TaskId, to: &TaskId) {
+        let ids = self.selection.iter_mut().chain(&mut self.order).chain(&mut self.focus).chain(&mut self.anchor);
+        ids.filter(|id| *id == from).for_each(|id| *id = to.clone());
+    }
+
+    /// The list shows the tasks `order` now. When no selected task is left,
+    /// the one that took the place of the focused one is selected.
+    fn relisted(&mut self, order: Vec<TaskId>) {
+        let before = std::mem::replace(&mut self.order, order);
+        let there: HashSet<&TaskId> = self.order.iter().collect();
+        let had_selection = !self.selection.is_empty();
+        self.selection.retain(|id| there.contains(id));
+        if self.focus.as_ref().is_some_and(|f| there.contains(f)) {
+            return;
+        }
+        if had_selection
+            && self.selection.is_empty()
+            && let Some(at) = before.iter().position(|id| Some(id) == self.focus.as_ref())
+            && let Some(near) = before[at..].iter().chain(before[..at].iter().rev()).find(|id| there.contains(id))
+        {
+            self.selection.push(near.clone());
+        }
+        self.focus = self.selection.last().cloned();
+        self.anchor = self.focus.clone();
+    }
+}
+
+/// A press on a task that may become a drag.
+#[derive(Debug)]
+struct TaskDrag {
+    /// The tasks of ToDo dragged; none when they can't be moved.
+    nodes: Vec<NodeId>,
+    /// The task pressed.
+    from: TaskId,
+    /// Where the pointer was first seen after the press.
+    origin: Option<Point>,
+    /// The pointer moved past the threshold.
+    dragging: bool,
+    /// Where the tasks go if dropped now.
+    target: Option<MoveTo>,
+    /// The task to select alone if the button is released without a drag.
+    click: Option<TaskId>,
+}
+
+#[derive(Default)]
+pub struct TaskView {
+    /// Shown in place of the map.
+    pub shown: bool,
+    pub list: TaskList,
+    places: [Place; 2],
+    folded: HashSet<Heading>,
+    /// The Next Steps of the pages as last read; None before that.
+    pages: Option<Vec<PageSteps>>,
+    /// Changes whenever `pages` does.
+    pages_version: u64,
+    /// The sections of the list shown; None when there is nothing to list yet.
+    sections: Option<Vec<Section>>,
+    /// What `sections` were made from: the map's and the pages' version, and the list.
+    listed: Option<(u64, u64, TaskList)>,
+    /// Tasks new in the list are to be selected (those an undo brought back).
+    select_new: bool,
+    /// The focused task is to be scrolled into view.
+    reveal: bool,
+    drag: Option<TaskDrag>,
+    /// How many times pages were changed here: what was read from the pages
+    /// before the last time is outdated.
+    page_edits: u64,
+    /// The pages are being read in the background, and are to be read again
+    /// after that.
+    reading: bool,
+    read_again: bool,
+}
+
+impl TaskView {
+    /// For another map: the same list, nothing else kept.
+    pub(super) fn for_new_map(&self) -> TaskView {
+        TaskView { shown: self.shown, list: self.list, ..TaskView::default() }
+    }
+
+    pub(super) fn sections(&self) -> Option<&[Section]> {
+        self.sections.as_deref()
+    }
+
+    #[cfg(test)]
+    fn reading(&self) -> bool {
+        self.reading
+    }
+
+    fn place(&self) -> &Place {
+        &self.places[self.list as usize]
+    }
+
+    fn place_mut(&mut self) -> &mut Place {
+        &mut self.places[self.list as usize]
+    }
+
+    fn all_tasks(&self) -> impl Iterator<Item = &tasks::Task> {
+        self.sections.iter().flatten().flat_map(|s| &s.tasks)
+    }
+
+    fn task(&self, id: &TaskId) -> Option<&tasks::Task> {
+        self.all_tasks().find(|t| t.id == *id)
+    }
+
+    /// The selected tasks, in the order of the list.
+    pub(super) fn selected(&self) -> Vec<&tasks::Task> {
+        let selection: HashSet<&TaskId> = self.place().selection.iter().collect();
+        self.all_tasks().filter(|t| selection.contains(&t.id)).collect()
+    }
+
+    /// The page whose heading is selected.
+    fn selected_page(&self) -> Option<&str> {
+        match &self.place().heading {
+            Some(Heading::Page(page)) => Some(page),
+            _ => None,
+        }
+    }
+
+    /// The page a new task goes to in the list of all Next Steps.
+    fn page_for_new(&self) -> Option<String> {
+        let task = || self.place().focus.as_ref().and_then(|id| self.task(id)).and_then(|t| t.page.clone());
+        self.selected_page().map(str::to_string).or_else(task)
+    }
+
+    /// Makes the list anew if the map or what was read changed.
+    pub(super) fn update_list(&mut self, doc: &Doc) {
+        let map = doc.map();
+        let now = (map.version(), self.pages_version, self.list);
+        let select_new = std::mem::take(&mut self.select_new);
+        if self.listed == Some(now) {
+            return;
+        }
+        self.listed = Some(now);
+        let doc_dir = pkm::load_doc_dir(map).ok();
+        self.sections = match self.list {
+            TaskList::ToDo => tasks::todo_list(map, doc_dir.as_deref()),
+            TaskList::All => self.pages.as_ref().map(|p| tasks::page_list(map, doc_dir.as_deref(), p)),
+        };
+        let before: HashSet<TaskId> = self.place().order.iter().cloned().collect();
+        self.relist();
+        let new: Vec<TaskId> = self.place().order.iter().filter(|id| !before.contains(id)).cloned().collect();
+        if select_new && !new.is_empty() {
+            self.place_mut().select(new);
+        }
+    }
+
+    /// Takes over which tasks are shown, after the list or its folds changed.
+    fn relist(&mut self) {
+        let sections = self.sections.iter().flatten();
+        let shown = sections.filter(|s| !self.folded.contains(&s.heading));
+        let order = shown.flat_map(|s| s.tasks.iter().map(|t| t.id.clone())).collect();
+        self.place_mut().relisted(order);
+    }
+
+    fn fold_all(&mut self, fold: bool) {
+        let headings: Vec<Heading> = self.sections.iter().flatten().map(|s| s.heading.clone()).collect();
+        for heading in headings {
+            if fold {
+                self.folded.insert(heading);
+            } else {
+                self.folded.remove(&heading);
+            }
+        }
+        self.relist();
+    }
+
+    /// What was changed in a page shows at once, before it is read again.
+    fn page_changed(&mut self, page: &str, items: Vec<Step>, changes: &[PageChange]) {
+        self.page_edits += 1;
+        if let Some(steps) = self.pages.iter_mut().flatten().find(|p| p.page == page) {
+            steps.items = items;
+            self.pages_version += 1;
+        }
+        for change in changes {
+            if let PageChange::Replaced { from, to } = change {
+                let id = |item: &String| TaskId::Item(PageItem { page: page.into(), item: item.clone() });
+                self.places[TaskList::All as usize].renamed(&id(from), &id(to));
+            }
+        }
+    }
+
+    /// Whether a command applies to all of what is selected.
+    pub(super) fn applies(&self, cmd: TaskCommand) -> bool {
+        let selected = self.selected();
+        let all = |applies: fn(&tasks::Task) -> bool| !selected.is_empty() && selected.iter().all(|t| applies(t));
+        match cmd {
+            TaskCommand::Complete => !selected.is_empty(),
+            TaskCommand::OpenPage => self.selected_page().is_some() || all(|t| t.opens),
+            TaskCommand::ShowInMap => self.selected_page().is_some() || all(|t| t.page.is_some()),
+            TaskCommand::Edit | TaskCommand::DueDate => selected.len() == 1,
+            TaskCommand::MoveToTop | TaskCommand::MoveUp | TaskCommand::MoveDown | TaskCommand::Remove => {
+                all(|t| todo_node(t).is_some())
+            }
+            TaskCommand::Add => all(|t| addable(t).is_some()),
+            TaskCommand::New => self.list == TaskList::ToDo || self.page_for_new().is_some(),
+            TaskCommand::FoldAll | TaskCommand::UnfoldAll => true,
+        }
+    }
+
+    /// The selected tasks that are direct children of root > ToDo.
+    fn selected_in_todo(&self) -> Vec<NodeId> {
+        self.selected().into_iter().filter_map(todo_node).collect()
+    }
+
+    /// Where the dragged tasks go if dropped now.
+    pub(super) fn drop_place(&self) -> Option<MoveTo> {
+        self.drag.as_ref().filter(|d| d.dragging).and_then(|d| d.target)
+    }
+
+    /// A press that may become a drag is being followed.
+    pub(super) fn drag_armed(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Esc: cancels a drag in progress (true), if there is one.
+    pub(super) fn drag_cancel(&mut self) -> bool {
+        self.drag.take().is_some_and(|d| d.dragging)
+    }
+
+    fn drag_over(&mut self, over: &TaskId) {
+        let Some(drag) = &mut self.drag else { return };
+        let target = self.sections.iter().flatten().flat_map(|s| &s.tasks).find(|t| t.id == *over).and_then(todo_node);
+        let order = &self.places[self.list as usize].order;
+        let at = |id: &TaskId| order.iter().position(|o| o == id);
+        drag.target = match target {
+            Some(node) if !drag.nodes.is_empty() && !drag.nodes.contains(&node) => {
+                Some(if at(over) < at(&drag.from) { MoveTo::Before(node) } else { MoveTo::After(node) })
+            }
+            _ => None,
+        };
+    }
+}
+
+/// The task's node, if it is a direct child of root > ToDo.
+fn todo_node(task: &tasks::Task) -> Option<NodeId> {
+    match task.id {
+        TaskId::Node(id) if task.in_todo => Some(id),
+        _ => None,
+    }
+}
+
+/// The item Add to ToDo copies for the task: one of a page that is not there yet.
+fn addable(task: &tasks::Task) -> Option<&PageItem> {
+    task.origin.as_ref().filter(|_| !task.in_todo)
+}
+
+const TASK_MENU: &[Option<TaskCommand>] = &[
+    Some(TaskCommand::Complete),
+    None,
+    Some(TaskCommand::OpenPage),
+    Some(TaskCommand::ShowInMap),
+    None,
+    Some(TaskCommand::Edit),
+    Some(TaskCommand::DueDate),
+    None,
+    Some(TaskCommand::MoveToTop),
+    Some(TaskCommand::MoveUp),
+    Some(TaskCommand::MoveDown),
+    None,
+    Some(TaskCommand::Add),
+    Some(TaskCommand::Remove),
+];
+
+const PAGE_MENU: &[Option<Command>] = &[
+    Some(Command::Task(TaskCommand::New)),
+    None,
+    Some(Command::Task(TaskCommand::OpenPage)),
+    Some(Command::Task(TaskCommand::ShowInMap)),
+    None,
+    Some(Command::Task(TaskCommand::FoldAll)),
+    Some(Command::Task(TaskCommand::UnfoldAll)),
+];
+
+const LIST_MENU: &[Option<Command>] = &[
+    Some(Command::Task(TaskCommand::New)),
+    None,
+    Some(Command::Task(TaskCommand::FoldAll)),
+    Some(Command::Task(TaskCommand::UnfoldAll)),
+    None,
+    Some(Command::Update),
+];
+
+/// The entries without separators that separate nothing.
+fn tidy(entries: impl IntoIterator<Item = Option<Command>>) -> Vec<Option<Command>> {
+    let mut tidied: Vec<Option<Command>> = Vec::new();
+    for entry in entries {
+        if entry.is_some() || tidied.last().is_some_and(Option::is_some) {
+            tidied.push(entry);
+        }
+    }
+    if tidied.last() == Some(&None) {
+        tidied.pop();
+    }
+    tidied
+}
+
+// --- The view ---
+
+impl App {
+    /// Whether the command is one of what is shown, the map or the tasks.
+    /// (Without a map, the map's commands find nothing to act on.)
+    pub(super) fn in_view(&self, cmd: Command) -> bool {
+        match cmd {
+            Command::Task(_) => self.doc.is_some() && self.tasks.shown,
+            Command::ShowMap | Command::ShowTasks | Command::ToggleTasks => self.doc.is_some(),
+            Command::New
+            | Command::Open
+            | Command::Save
+            | Command::SaveAs
+            | Command::Exit
+            | Command::Undo
+            | Command::Redo
+            | Command::Search
+            | Command::Update
+            | Command::ToggleBuiltinEditor
+            | Command::About
+            | Command::Licenses => true,
+            _ => !self.tasks.shown,
+        }
+    }
+
+    /// Whether a menu offers the command, or shows it dimmed.
+    pub(super) fn enabled(&self, cmd: Command) -> bool {
+        self.in_view(cmd)
+            && match cmd {
+                Command::Task(cmd) => self.tasks.applies(cmd),
+                _ => true,
+            }
+    }
+
+    /// The entries of a context menu.
+    pub(super) fn context_entries(&self, of: MenuOf) -> Vec<ContextEntry<'static, Command>> {
+        let commands = match of {
+            MenuOf::Node => NODE_MENU.to_vec(),
+            MenuOf::Map => MAP_MENU.to_vec(),
+            MenuOf::Task => {
+                tidy(TASK_MENU.iter().filter(|c| c.is_none_or(|c| self.tasks.applies(c))).map(|c| c.map(Command::Task)))
+            }
+            MenuOf::Page => PAGE_MENU.to_vec(),
+            MenuOf::TaskList => {
+                let new = Some(Command::Task(TaskCommand::New));
+                tidy(LIST_MENU.iter().copied().filter(|&c| c != new || self.tasks.list == TaskList::ToDo))
+            }
+        };
+        ui::context_entries(MENUS, &commands)
+    }
+
+    /// Shows the tasks, or the map, where it was left.
+    pub(super) fn show_tasks(&mut self, shown: bool) -> Task<Message> {
+        if self.doc.is_none() || self.tasks.shown == shown {
+            return Task::none();
+        }
+        self.tasks.shown = shown;
+        (self.drag, self.tasks.drag) = (None, None);
+        settings::set_tasks_shown(shown);
+        if shown {
+            return Task::batch([self.scroll_tasks_back(), self.read_pages()]);
+        }
+        self.viewport.forget_size();
+        self.scroll_to(self.viewport.scroll())
+    }
+
+    fn show_list(&mut self, list: TaskList) -> Task<Message> {
+        self.tasks.list = list;
+        self.tasks.drag = None;
+        settings::set_task_list(list);
+        self.scroll_tasks_back()
+    }
+
+    /// Scrolls the list just shown to where it was.
+    fn scroll_tasks_back(&self) -> Task<Message> {
+        let y = self.tasks.place().scroll.get();
+        operation::scroll_to(TASKS_SCROLL_ID, operation::AbsoluteOffset { x: 0.0, y })
+    }
+
+    /// After a message was handled in the Tasks view: the list as it is now,
+    /// the focused task in view if it is to be.
+    pub(super) fn tasks_updated(&mut self) -> Task<Message> {
+        let Some(doc) = &self.doc else { return Task::none() };
+        self.tasks.update_list(doc);
+        if std::mem::take(&mut self.tasks.reveal) && self.tasks.place().focus.is_some() {
+            return editor::reveal_box(FOCUSED_ROW_ID.into(), TASKS_SCROLL_ID.into());
+        }
+        Task::none()
+    }
+
+    pub(super) fn on_task_msg(&mut self, msg: TaskMsg) -> Task<Message> {
+        match &msg {
+            TaskMsg::DragMove(_) | TaskMsg::DragOver(_) | TaskMsg::DragEnd | TaskMsg::DragCancel => {}
+            _ => {
+                (self.menu, self.context_menu) = (None, None);
+                self.search.focus = PanelFocus::Map;
+            }
+        }
+        match msg {
+            TaskMsg::List(list) => return self.show_list(list),
+            TaskMsg::Clicked(id) => self.task_clicked(id),
+            TaskMsg::DoubleClicked(id) | TaskMsg::PageClicked(id) => {
+                self.tasks.drag = None;
+                self.tasks.place_mut().select(vec![id]);
+                return self.run_task_command(TaskCommand::OpenPage);
+            }
+            TaskMsg::RightClicked(id) => {
+                let place = self.tasks.place_mut();
+                if place.selection.contains(&id) {
+                    place.focus = Some(id);
+                } else {
+                    place.select(vec![id]);
+                }
+                self.open_task_menu(MenuOf::Task);
+            }
+            TaskMsg::CheckClicked(id) => return self.complete_tasks(vec![id], false),
+            TaskMsg::HeadingClicked(heading) => {
+                if !self.tasks.folded.remove(&heading) {
+                    self.tasks.folded.insert(heading);
+                }
+                self.tasks.relist();
+            }
+            TaskMsg::HeadingRightClicked(heading) => {
+                let of = match heading {
+                    Heading::Page(_) => {
+                        let place = self.tasks.place_mut();
+                        place.select(Vec::new());
+                        place.heading = Some(heading);
+                        MenuOf::Page
+                    }
+                    _ => MenuOf::TaskList,
+                };
+                self.open_task_menu(of);
+            }
+            TaskMsg::SpaceRightClicked => self.open_task_menu(MenuOf::TaskList),
+            TaskMsg::DragMove(at) => {
+                if let Some(drag) = &mut self.tasks.drag {
+                    let origin = *drag.origin.get_or_insert(at);
+                    drag.dragging |= origin.distance(at) > DRAG_THRESHOLD;
+                }
+            }
+            TaskMsg::DragOver(id) => self.tasks.drag_over(&id),
+            TaskMsg::DragEnd => self.task_drag_end(),
+            TaskMsg::DragCancel => self.tasks.drag = None,
+        }
+        Task::none()
+    }
+
+    fn open_task_menu(&mut self, of: MenuOf) {
+        self.context_menu = Some(MapContextMenu { at: self.right_pressed_at, of });
+    }
+
+    /// A click selects the task; Ctrl adds or removes it, Shift selects the
+    /// tasks up to it. A press on one of several selected tasks keeps them
+    /// selected, so that they can be dragged, and selects just that one if
+    /// the button is released without a drag.
+    fn task_clicked(&mut self, id: TaskId) {
+        let place = self.tasks.place_mut();
+        let mut click = None;
+        if self.modifiers.control() {
+            return place.toggle(id);
+        } else if self.modifiers.shift() {
+            return place.select_to(id);
+        } else if place.selection.len() > 1 && place.selection.contains(&id) {
+            place.focus = Some(id.clone());
+            click = Some(id.clone());
+        } else {
+            place.select(vec![id.clone()]);
+        }
+        let pressed_in_todo = self.tasks.task(&id).is_some_and(|t| todo_node(t).is_some());
+        let nodes = if pressed_in_todo { self.tasks.selected_in_todo() } else { Vec::new() };
+        self.tasks.drag = Some(TaskDrag { nodes, from: id, origin: None, dragging: false, target: None, click });
+    }
+
+    fn task_drag_end(&mut self) {
+        let Some(drag) = self.tasks.drag.take() else { return };
+        if !drag.dragging {
+            if let Some(id) = drag.click {
+                self.tasks.place_mut().select(vec![id]);
+            }
+        } else if let Some(target) = drag.target {
+            self.move_tasks(&drag.nodes, target);
+        }
+    }
+
+    /// The keys that move through the list (Shift extends the selection).
+    pub(super) fn navigate_tasks(&mut self, key: &Key) {
+        let shift = self.modifiers.shift();
+        let place = self.tasks.place();
+        let Some(last) = place.order.len().checked_sub(1) else { return };
+        let at = place.focus.as_ref().and_then(|f| place.order.iter().position(|id| id == f));
+        let to = match (key, at) {
+            (Key::Named(Named::ArrowDown), Some(at)) => (at + 1).min(last),
+            (Key::Named(Named::ArrowUp), Some(at)) => at.saturating_sub(1),
+            (Key::Named(Named::ArrowDown | Named::Home), _) => 0,
+            (Key::Named(Named::ArrowUp | Named::End), _) => last,
+            _ => return,
+        };
+        let id = place.order[to].clone();
+        let place = self.tasks.place_mut();
+        if shift {
+            place.select_to(id);
+        } else {
+            place.select(vec![id]);
+        }
+        self.tasks.reveal = true;
+    }
+}
+
+// --- Reading the pages ---
+
+impl App {
+    /// What a refresh is to be computed from; `next_steps_taken` tells
+    /// whether pages were changed here since.
+    pub(super) fn pages_snapshot(&self, doc_dir: &Path) -> Option<next_steps::Snapshot> {
+        let mut snapshot = next_steps::snapshot(self.doc.as_ref()?.map(), doc_dir);
+        snapshot.page_edits = self.tasks.page_edits;
+        Some(snapshot)
+    }
+
+    /// Reads the pages and refreshes the Next Steps in the background,
+    /// without the search index; once more after that when it is asked for
+    /// while they are being read.
+    pub(super) fn read_pages(&mut self) -> Task<Message> {
+        if self.tasks.reading {
+            self.tasks.read_again = true;
+            return Task::none();
+        }
+        let Some(snapshot) = self.doc_dir(false).and_then(|d| self.pages_snapshot(&d)) else { return Task::none() };
+        let Some(doc) = &self.doc else { return Task::none() };
+        let generation = doc.generation();
+        let today = Local::now().date_naive();
+        self.tasks.reading = true;
+        Task::perform(blocking(move || next_steps::compute(&snapshot, today)), move |update| {
+            MapMsg::PagesRead(generation, Box::new(update)).into()
+        })
+    }
+
+    pub(super) fn pages_read(&mut self, generation: u64, update: &next_steps::Update) -> Task<Message> {
+        if self.doc.as_ref().is_none_or(|d| d.generation() != generation) {
+            return Task::none();
+        }
+        self.tasks.reading = false;
+        let again = std::mem::take(&mut self.tasks.read_again);
+        let refreshed = self.next_steps_computed(generation, update);
+        if again { self.read_pages() } else { refreshed }
+    }
+
+    /// Applies a Next Steps refresh computed for the map, unless another map
+    /// has been opened meanwhile. One computed before pages were changed here
+    /// is outdated - it would delete what was reworded or put back - and the
+    /// pages are read again instead.
+    pub(super) fn next_steps_computed(&mut self, generation: u64, update: &next_steps::Update) -> Task<Message> {
+        let Some(doc) = self.doc.as_mut().filter(|d| d.generation() == generation) else { return Task::none() };
+        if update.page_edits < self.tasks.page_edits {
+            return self.read_pages();
+        }
+        doc.apply_refresh(|map| next_steps::apply(map, update));
+        self.tasks.pages = Some(update.pages.clone());
+        self.tasks.pages_version += 1;
+        Task::none()
+    }
+}
+
+// --- Changing tasks ---
+
+impl App {
+    pub(super) fn run_task_command(&mut self, cmd: TaskCommand) -> Task<Message> {
+        match cmd {
+            TaskCommand::Complete => {
+                let ids = self.tasks.selected().into_iter().map(|t| t.id.clone()).collect();
+                return self.complete_tasks(ids, false);
+            }
+            TaskCommand::OpenPage => return self.open_tasks(),
+            TaskCommand::ShowInMap => return self.show_tasks_in_map(),
+            TaskCommand::Edit => {
+                if let Some((id, text)) = self.single_task() {
+                    return self.open_input("Task", text, InputAction::EditTask(id));
+                }
+            }
+            TaskCommand::DueDate => {
+                if let Some((id, text)) = self.single_task() {
+                    let date = pkm::due_date_of(&text).unwrap_or_else(|| Local::now().date_naive());
+                    let value = date.format(pkm::DATE_FORMAT).to_string();
+                    let prompt = "Due date (yy/MM/dd, empty removes it)";
+                    return self.open_input(prompt, value, InputAction::SetDueDate(id));
+                }
+            }
+            TaskCommand::MoveToTop => self.move_tasks(&self.tasks.selected_in_todo(), MoveTo::Top),
+            TaskCommand::MoveUp => self.move_tasks(&self.tasks.selected_in_todo(), MoveTo::Up),
+            TaskCommand::MoveDown => self.move_tasks(&self.tasks.selected_in_todo(), MoveTo::Down),
+            TaskCommand::Add => self.add_tasks_to_todo(),
+            TaskCommand::Remove => self.remove_tasks(self.tasks.selected_in_todo(), false),
+            TaskCommand::New => {
+                let page = self.tasks.page_for_new();
+                return match (self.tasks.list, page) {
+                    (TaskList::ToDo, _) => {
+                        self.open_input("New task in ToDo", String::new(), InputAction::NewTask(None))
+                    }
+                    (TaskList::All, Some(page)) => {
+                        let prompt = format!("New task of the page {page}");
+                        self.open_input(&prompt, String::new(), InputAction::NewTask(Some(page)))
+                    }
+                    (TaskList::All, None) => {
+                        self.status.set("select a task of the page to add one to.");
+                        Task::none()
+                    }
+                };
+            }
+            TaskCommand::FoldAll | TaskCommand::UnfoldAll => self.tasks.fold_all(cmd == TaskCommand::FoldAll),
+        }
+        Task::none()
+    }
+
+    /// The one selected task with its whole text; a hint when it isn't one.
+    fn single_task(&mut self) -> Option<(TaskId, String)> {
+        let selected = self.tasks.selected();
+        if let [task] = selected[..] {
+            let id = task.id.clone();
+            return self.task_text(&id).map(|text| (id, text));
+        }
+        if selected.len() > 1 {
+            self.status.set("select a single task.");
+        }
+        None
+    }
+
+    /// The task's whole text, with its date but without the name of its page.
+    fn task_text(&self, id: &TaskId) -> Option<String> {
+        let task = self.tasks.task(id)?;
+        match (&task.origin, id) {
+            (Some(origin), _) => Some(origin.item.clone()),
+            (None, TaskId::Node(node)) => Some(self.doc.as_ref()?.map().text(*node)),
+            (None, TaskId::Item(_)) => None,
+        }
+    }
+
+    fn open_tasks(&mut self) -> Task<Message> {
+        let Some(doc) = &self.doc else { return Task::none() };
+        let map = doc.map();
+        let doc_dir = pkm::load_doc_dir(map).ok();
+        let page_of = |page: &str| doc_dir.as_ref().map(|d| page_file(d, page));
+        let mut files: Vec<PathBuf> = self.tasks.selected_page().and_then(page_of).into_iter().collect();
+        let mut urls = Vec::new();
+        for task in self.tasks.selected() {
+            let node = match task.id {
+                TaskId::Node(id) => Some(id),
+                TaskId::Item(_) => None,
+            };
+            let linked = || node.and_then(|n| pkm::linked_file(map, n));
+            match task.page.as_deref().and_then(page_of).or_else(linked) {
+                Some(file) if !files.contains(&file) => files.push(file),
+                Some(_) => {}
+                None => urls.extend(node.filter(|_| task.opens).and_then(|n| map.link(n)).map(str::to_string)),
+            }
+        }
+        if files.is_empty() && urls.is_empty() {
+            self.status.set("no page to open.");
+        }
+        for url in urls {
+            let opened = open_link_url(&url);
+            self.report(opened);
+        }
+        Task::batch(files.iter().map(|f| self.open_page(f)).collect::<Vec<_>>())
+    }
+
+    fn show_tasks_in_map(&mut self) -> Task<Message> {
+        let Some(doc_dir) = self.doc_dir(true) else { return Task::none() };
+        let Some(doc) = &self.doc else { return Task::none() };
+        let pages = self.tasks.selected_page().into_iter().map(str::to_string);
+        let pages = pages.chain(self.tasks.selected().into_iter().filter_map(|t| t.page.clone()));
+        let mut nodes: Vec<NodeId> = pages.filter_map(|p| tasks::page_node(doc.map(), &doc_dir, &p)).collect();
+        nodes.dedup();
+        if nodes.is_empty() {
+            self.status.set("no node of the page on the map.");
+            return Task::none();
+        }
+        self.show_nodes(nodes)
+    }
+
+    /// Complete: takes the tasks' lines out of their pages and their nodes
+    /// off the map, after asking when more than the tasks goes with them.
+    pub(super) fn complete_tasks(&mut self, ids: Vec<TaskId>, confirmed: bool) -> Task<Message> {
+        let tasks: Vec<tasks::Task> = ids.iter().filter_map(|id| self.tasks.task(id)).cloned().collect();
+        if tasks.is_empty() {
+            return Task::none();
+        }
+        if !confirmed && let Some(question) = self.question("Complete", "", &tasks, true) {
+            self.ask(question, ConfirmAction::CompleteTasks(ids));
+            return Task::none();
+        }
+        let mut items: Vec<(String, Vec<PageItem>)> = Vec::new();
+        let mut nodes = Vec::new();
+        for task in &tasks {
+            match (&task.origin, &task.id) {
+                (Some(origin), _) => match items.iter_mut().find(|(page, _)| *page == origin.page) {
+                    Some((_, items)) if items.contains(origin) => {}
+                    Some((_, items)) => items.push(origin.clone()),
+                    None => items.push((origin.page.clone(), vec![origin.clone()])),
+                },
+                (None, TaskId::Node(node)) => nodes.push(*node),
+                (None, TaskId::Item(_)) => {}
+            }
+        }
+        let reads = !items.is_empty();
+        let (mut made, mut done) = (Vec::new(), Vec::new());
+        for (page, items) in items {
+            let removals = items.iter().map(|i| PageChange::remove(&i.item)).collect();
+            match self.change_page(&page, |_| Ok(removals)) {
+                Ok(edit) => {
+                    made.push(edit);
+                    done.extend(items);
+                }
+                Err(e) => self.message(e),
+            }
+        }
+        match &done.iter().map(|i| i.item.as_str()).chain(tasks_text(&tasks, &nodes)).collect::<Vec<_>>()[..] {
+            [] => {}
+            [one] => self.status.set(format!("completed: {one} (Ctrl+Z puts it back)")),
+            several => self.status.set(format!("completed {} tasks (Ctrl+Z puts them back)", several.len())),
+        }
+        if !done.is_empty() || !nodes.is_empty() {
+            self.change_map_with(made, |map, doc_dir| {
+                done.iter().for_each(|item| tasks::delete_copies(map, doc_dir, item));
+                nodes.iter().for_each(|&n| map.delete(n));
+            });
+            self.tasks.reveal = true;
+        }
+        if reads { self.read_pages() } else { Task::none() }
+    }
+
+    /// Remove from ToDo: takes the nodes off the map, after asking when
+    /// there are others below them.
+    pub(super) fn remove_tasks(&mut self, nodes: Vec<NodeId>, confirmed: bool) {
+        let ids: Vec<TaskId> = nodes.iter().map(|&n| TaskId::Node(n)).collect();
+        let tasks: Vec<tasks::Task> = ids.iter().filter_map(|id| self.tasks.task(id)).cloned().collect();
+        if tasks.is_empty() {
+            return;
+        }
+        if !confirmed && let Some(question) = self.question("Remove", " from ToDo", &tasks, false) {
+            return self.ask(question, ConfirmAction::RemoveTasks(nodes));
+        }
+        let Some(doc) = &mut self.doc else { return };
+        doc.change(|map| nodes.iter().for_each(|&n| map.delete(n)));
+        self.status.set(format!("removed from ToDo: {} (Ctrl+Z puts it back)", tasks.len()));
+        self.tasks.reveal = true;
+    }
+
+    /// The question before `verb` deletes more than the tasks themselves:
+    /// the lines below them, in the page (`notes`) and on the map. None
+    /// when there are none.
+    fn question(&self, verb: &str, from: &str, tasks: &[tasks::Task], notes: bool) -> Option<String> {
+        let map = self.doc.as_ref()?.map();
+        let doc_dir = pkm::load_doc_dir(map).ok();
+        let below = |task: &tasks::Task| -> Vec<(usize, String)> {
+            match (&task.origin, &doc_dir, &task.id) {
+                (Some(item), Some(doc_dir), _) if notes => {
+                    let step = self.steps_of(&page_file(doc_dir, &item.page)).into_iter().find(|s| s.text == item.item);
+                    let mut lines = step.map_or_else(Vec::new, |s| tasks::note_lines(&s.notes));
+                    lines.extend(tasks::children_of_copies(map, doc_dir, item));
+                    lines
+                }
+                (_, doc_dir, TaskId::Node(node)) => tasks::own_children(map, *node, doc_dir.as_deref()),
+                _ => Vec::new(),
+            }
+        };
+        let below: Vec<(&tasks::Task, Vec<(usize, String)>)> =
+            tasks.iter().map(|t| (t, below(t))).filter(|(_, lines)| !lines.is_empty()).collect();
+        if below.is_empty() {
+            return None;
+        }
+        let indented = |depth: usize, line: &str| format!("{}{line}", "    ".repeat(depth));
+        let mut lines: Vec<String> = Vec::new();
+        let mut question = match tasks {
+            [task] => format!("{verb} \"{}\"{from}? These notes are deleted with it:", task.text),
+            _ => format!("{verb} {} tasks{from}? These notes are deleted with them:", tasks.len()),
+        };
+        for (task, notes) in below {
+            if tasks.len() > 1 {
+                lines.push(indented(1, &task.text));
+            }
+            let depth = if tasks.len() > 1 { 2 } else { 1 };
+            lines.extend(notes.iter().map(|(d, line)| indented(d + depth, line)));
+        }
+        let more = lines.len().saturating_sub(MAX_LINES_SHOWN);
+        lines.truncate(MAX_LINES_SHOWN);
+        if more > 0 {
+            lines.push(format!("    ... ({more} more)"));
+        }
+        question.push_str("\n\n");
+        question.push_str(&lines.join("\n"));
+        Some(question)
+    }
+
+    /// The Next Steps of a page as they are now, with what is not saved yet
+    /// in its editor.
+    fn steps_of(&self, file: &Path) -> Vec<Step> {
+        match self.editors_of(file).first().and_then(|id| self.editors.get(id)) {
+            Some(editor) => steps::read(editor.page.text()),
+            None => markdown::page::read_page(file).map(|text| steps::read(&text)).unwrap_or_default(),
+        }
+    }
+
+    /// Edit Task: the new text, unless it is empty or the same.
+    pub(super) fn reword_task(&mut self, id: &TaskId, text: &str) -> Task<Message> {
+        let text = text.trim();
+        let Some(old) = self.task_text(id) else { return Task::none() };
+        if text.is_empty() || text == old {
+            return Task::none();
+        }
+        self.tasks.reveal = true;
+        let origin = self.tasks.task(id).and_then(|t| t.origin.clone());
+        match (origin, id) {
+            (Some(item), _) => {
+                if !steps::is_item_text(text) {
+                    self.message(NO_ITEM_TEXT);
+                    return Task::none();
+                }
+                let replaced = PageChange::replace(&item.item, text);
+                match self.change_page(&item.page, |_| Ok(vec![replaced])) {
+                    Ok(edit) => {
+                        let today = Local::now().date_naive();
+                        self.change_map_with(vec![edit], |map, doc_dir| {
+                            tasks::reword_copies(map, doc_dir, &item, text, today);
+                        });
+                    }
+                    Err(e) => self.message(e),
+                }
+                self.read_pages()
+            }
+            (None, TaskId::Node(node)) => {
+                if let Some(doc) = self.doc.as_mut().filter(|d| d.map().exists(*node)) {
+                    doc.change(|map| map.set_text(*node, text));
+                }
+                Task::none()
+            }
+            (None, TaskId::Item(_)) => Task::none(),
+        }
+    }
+
+    /// Due Date: the date in front of the task's text; empty for none.
+    pub(super) fn set_due_date(&mut self, id: &TaskId, date: &str) -> Task<Message> {
+        let Some(text) = self.task_text(id) else { return Task::none() };
+        let date = match (date.trim(), tasks::parse_date(date)) {
+            ("", _) => None,
+            (_, Some(date)) => Some(date),
+            (wrong, None) => {
+                self.message(format!("not a date (yy/MM/dd): {wrong}"));
+                return Task::none();
+            }
+        };
+        self.reword_task(id, &tasks::with_date(&text, date))
+    }
+
+    /// New Task: in the page given, or in ToDo.
+    pub(super) fn new_task(&mut self, page: Option<&str>, text: &str) -> Task<Message> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Task::none();
+        }
+        let Some(page) = page else {
+            let Some(doc) = &mut self.doc else { return Task::none() };
+            let added = doc.try_change(|map| tasks::new_task(map, text));
+            if let Some(node) = self.report(added) {
+                self.select_task(Heading::ToDo, TaskId::Node(node));
+            }
+            return Task::none();
+        };
+        if !steps::is_item_text(text) {
+            self.message(NO_ITEM_TEXT);
+            return Task::none();
+        }
+        match self.change_page(page, |page| Ok(vec![PageChange::insert_first(page, text)?])) {
+            Ok(edit) => {
+                self.change_map_with(vec![edit], |_, _| ());
+                let id = TaskId::Item(PageItem { page: page.into(), item: text.into() });
+                self.select_task(Heading::Page(page.into()), id);
+            }
+            Err(e) => self.message(e),
+        }
+        self.read_pages()
+    }
+
+    /// Selects a task just made, in the section it is in.
+    fn select_task(&mut self, heading: Heading, id: TaskId) {
+        self.tasks.folded.remove(&heading);
+        self.tasks.place_mut().select(vec![id]);
+        self.tasks.reveal = true;
+    }
+
+    fn add_tasks_to_todo(&mut self) {
+        let items: Vec<PageItem> = self.tasks.selected().into_iter().filter_map(addable).cloned().collect();
+        if items.is_empty() {
+            return;
+        }
+        let Some(doc_dir) = self.doc_dir(true) else { return };
+        let Some(doc) = &mut self.doc else { return };
+        let added = doc.try_change(|map| tasks::add_to_todo(map, &doc_dir, &items));
+        if let Some(added) = self.report(added) {
+            self.status.set(format!("added to ToDo: {}", added.len()));
+        }
+    }
+
+    fn move_tasks(&mut self, nodes: &[NodeId], to: MoveTo) {
+        let Some(doc) = &mut self.doc else { return };
+        let moved = |before: &MindMap, after: &MindMap, _: &()| before.version() != after.version();
+        doc.change_recorded_if(|map| tasks::move_tasks(map, nodes, to), moved);
+        self.tasks.reveal = true;
+    }
+}
+
+const NO_ITEM_TEXT: &str = "A task of a page is one line of at least 2 characters.";
+
+/// The texts of the tasks of the map alone among `tasks`.
+fn tasks_text<'a>(tasks: &'a [tasks::Task], nodes: &'a [NodeId]) -> impl Iterator<Item = &'a str> {
+    tasks.iter().filter(|t| matches!(t.id, TaskId::Node(n) if nodes.contains(&n))).map(|t| t.text.as_str())
+}
+
+// --- Pages and the map together ---
+
+impl App {
+    /// Changes the Next Steps of a page: its open editors are saved before -
+    /// unless the file was changed elsewhere too - and read it again after.
+    fn change_page(
+        &mut self,
+        page: &str,
+        changes: impl FnOnce(&str) -> Result<Vec<PageChange>, CannotChange>,
+    ) -> Result<PageEdit, String> {
+        let doc_dir = pkm::load_doc_dir(self.doc.as_ref().expect("a task has a map").map())?;
+        let file = page_file(&doc_dir, page);
+        self.change_page_file(&file, &doc_dir, changes)
+    }
+
+    fn change_page_file(
+        &mut self,
+        file: &Path,
+        doc_dir: &Path,
+        changes: impl FnOnce(&str) -> Result<Vec<PageChange>, CannotChange>,
+    ) -> Result<PageEdit, String> {
+        let page = paths::file_stem(file);
+        let editors = self.editors_of(file);
+        if editors.iter().any(|id| self.editors[id].page.is_dirty() && self.editors[id].page.changed_on_disk()) {
+            return Err(format!("{page} has unsaved changes in the editor and was changed by another program."));
+        }
+        self.save_editors_of(&[file.to_path_buf()])?;
+        let (items, changes) = steps::change_page(file, doc_dir, changes)?;
+        self.editors_reload(file);
+        self.tasks.page_changed(&page, items, &changes);
+        Ok(PageEdit { file: file.to_path_buf(), changes })
+    }
+
+    /// Changes the map (given its document directory) along with the changes
+    /// just made in pages, as one undo step.
+    fn change_map_with(&mut self, made: Vec<PageEdit>, change: impl FnOnce(&mut MindMap, &Path)) {
+        let doc_dir = self.doc_dir(false).unwrap_or_default();
+        if let Some(doc) = &mut self.doc {
+            doc.change_with_pages(made, |map| change(map, &doc_dir));
+        }
+    }
+
+    /// Makes changes in pages for an undo or a redo; those made. A page that
+    /// can't take its changes is left as it is, and the user told.
+    fn repeat_page_edits(&mut self, edits: Vec<PageEdit>) -> Vec<PageEdit> {
+        let mut made = Vec::new();
+        for PageEdit { file, changes } in edits {
+            let result = match self.doc_dir(false) {
+                Some(doc_dir) => self.change_page_file(&file, &doc_dir, |_| Ok(changes)),
+                None => {
+                    Err(format!("{} was left as it is: the document directory is missing.", paths::file_stem(&file)))
+                }
+            };
+            made.extend(self.report(result));
+        }
+        made
+    }
+
+    /// Undo and Redo, of the map and of what went with it in pages.
+    pub(super) fn undo_or_redo(&mut self, undo: bool) -> Task<Message> {
+        let Some(doc) = &self.doc else { return Task::none() };
+        let edits = if undo { doc.undo_pages() } else { doc.redo_pages() };
+        let reads = !edits.is_empty();
+        // It tells of the change taken back, and how to take it back.
+        self.status.clear();
+        let made = self.repeat_page_edits(edits);
+        if let Some(doc) = &mut self.doc {
+            if undo { doc.undo_with(made) } else { doc.redo_with(made) }
+        }
+        (self.tasks.select_new, self.tasks.reveal) = (true, true);
+        if reads { self.read_pages() } else { Task::none() }
+    }
+}

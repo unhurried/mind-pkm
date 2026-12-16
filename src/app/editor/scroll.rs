@@ -125,11 +125,11 @@ impl<F: Operation<Option<Found>>> Operation for FindAndScroll<F> {
     }
 }
 
-fn find_and_scroll(
+fn find_and_scroll<M: Send + 'static>(
     find: impl Operation<Option<Found>> + 'static,
     scroll: Id,
     decide: impl Fn(Found) -> Option<f32> + Send + 'static,
-) -> Task<EditorMsg> {
+) -> Task<M> {
     widget::operate(FindAndScroll { find, scroll, decide: Box::new(decide) }).discard()
 }
 
@@ -235,8 +235,9 @@ pub fn reveal_live(live: Id, page: Id) -> Task<EditorMsg> {
     find_and_scroll(find, page, show_target)
 }
 
-/// Scrolls the page so that the box `target` (a table's cell) is visible.
-pub fn reveal_box(target: Id, page: Id) -> Task<EditorMsg> {
+/// Scrolls the page (or another scrollable) so that the box `target` (a
+/// table's cell, a task's row) is visible.
+pub fn reveal_box<M: Send + 'static>(target: Id, page: Id) -> Task<M> {
     find_and_scroll(find(target, page.clone()), page, show_target)
 }
 

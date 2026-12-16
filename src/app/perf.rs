@@ -16,10 +16,12 @@ use super::command::Command;
 use super::editor::{Bind, EditorCommand, EditorMsg};
 use super::profile::{self, Phase};
 use super::scroll_watch::Visible;
-use super::test_support::{headless_renderer, key_event, remove_in_temp, typing_event};
+use super::tasks::{TaskList, TaskMsg};
+use super::test_support::{headless_renderer, key_event, remove_in_temp, send, typing_event};
 use super::viewport::NEAR_MARGIN;
 use super::{App, MAP_SCROLL_ID, MapMsg, Message, WindowEvent};
 use crate::mindmap::NodeId;
+use crate::pkm::next_steps;
 use crate::pkm::testutil::Fixture;
 use iced::advanced::clipboard;
 use iced::advanced::renderer;
@@ -170,6 +172,11 @@ impl Bench {
     fn with_page(fanout: usize, page: &str) -> Bench {
         let mut f = Fixture::new();
         let nodes = large_map(&mut f, fanout);
+        Self::of(f, nodes, page)
+    }
+
+    /// The map of `f` with `page` open.
+    fn of(mut f: Fixture, nodes: Vec<NodeId>, page: &str) -> Bench {
         let root = f.map.root();
         f.write_page("Bench", page);
         let page = f.add_page_node(root, "Bench");
@@ -430,6 +437,57 @@ fn report(fanout: usize, sections: usize) {
 #[ignore = "a benchmark: run in release mode with --ignored --nocapture"]
 fn perf_large_map_and_long_page() {
     report(15, 40);
+}
+
+/// The Tasks view with all Next Steps: 100 pages of 10 items.
+#[test]
+#[ignore = "a benchmark: run in release mode with --ignored --nocapture"]
+fn perf_task_view() {
+    let mut f = Fixture::new();
+    let root = f.map.root();
+    for page in 0..100 {
+        let name = format!("Page {page:02}");
+        let items: String =
+            (0..10).map(|i| format!("* 27/01/{:02} 資料{i}を読んで要点をまとめ、担当者に送る\n", i + 1)).collect();
+        f.write_page(&name, &format!("# {name}\n\n### Next Steps\n\n{items}"));
+        f.add_page_node(root, &name);
+    }
+    let mut b = Bench::of(f, Vec::new(), "# Bench\n");
+    let main = b.app.main_window;
+    send(&mut b.app, MapMsg::Command(Command::ShowTasks));
+    let doc = b.app.doc.as_ref().unwrap();
+    let (generation, snapshot) = (doc.generation(), next_steps::snapshot(doc.map(), &b._fixture.doc_dir));
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+    let update = Box::new(next_steps::compute(&snapshot, today));
+    let items: usize = update.pages.iter().map(|p| p.items.len()).sum();
+    send(&mut b.app, MapMsg::PagesRead(generation, update));
+    send(&mut b.app, MapMsg::Tasks(TaskMsg::List(TaskList::All)));
+    b.rebuild();
+    assert!(b.shown(main).texts.contains("Page 99"), "the list is shown whole");
+
+    let mut report = vec![format!("tasks: {items}"), header()];
+    let at = Point::new(640.0, 400.0);
+    type Scenario = fn(&mut Bench, &mut Totals, Point);
+    let scenarios: [(&str, Scenario); 4] = [
+        ("tasks: Down key", |b, t, _| b.step(t, MapMsg::Key(key(Named::ArrowDown)))),
+        ("tasks: tick (any message)", |b, t, _| b.step(t, MapMsg::Tick)),
+        ("tasks: wheel scroll", |b, t, at| {
+            let delta = mouse::ScrollDelta::Lines { x: 0.0, y: -2.0 };
+            b.event(t, b.app.main_window, Event::Mouse(mouse::Event::WheelScrolled { delta }), at)
+        }),
+        ("tasks: pointer moves", |b, t, at| {
+            let position = at + Vector::new(0.0, t.steps as f32 * 11.0);
+            b.event(t, b.app.main_window, Event::Mouse(mouse::Event::CursorMoved { position }), position)
+        }),
+    ];
+    for (name, scenario) in scenarios {
+        let mut totals = Totals::default();
+        for _ in 0..STEPS {
+            scenario(&mut b, &mut totals, at);
+        }
+        report.push(totals.row(name));
+    }
+    println!("\n{}", report.join("\n"));
 }
 
 #[test]

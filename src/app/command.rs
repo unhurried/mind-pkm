@@ -63,6 +63,31 @@ pub enum Command {
     FindUnlinked,
     OpenExternally,
     ToggleBuiltinEditor,
+    // The Tasks view
+    ShowMap,
+    ShowTasks,
+    ToggleTasks,
+    Task(TaskCommand),
+}
+
+/// The commands for what is selected in the Tasks view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCommand {
+    Complete,
+    OpenPage,
+    ShowInMap,
+    Edit,
+    DueDate,
+    MoveToTop,
+    MoveUp,
+    MoveDown,
+    /// Add to ToDo.
+    Add,
+    /// Remove from ToDo.
+    Remove,
+    New,
+    FoldAll,
+    UnfoldAll,
 }
 
 /// What was last cut or copied here: the subtrees, and the plain text put on
@@ -88,6 +113,9 @@ pub(super) const UNDER_PAGE_WARNING: &str = "a page node's children are replaced
 
 impl App {
     pub(super) fn run_command(&mut self, cmd: Command) -> Task<Message> {
+        if !self.in_view(cmd) {
+            return Task::none();
+        }
         match cmd {
             Command::New => return self.guard_unsaved(AfterUnsaved::New),
             Command::Open => return self.guard_unsaved(AfterUnsaved::Open),
@@ -108,6 +136,11 @@ impl App {
                 self.set_editor_prefs(prefs);
                 return Task::none();
             }
+            Command::ShowMap => return self.show_tasks(false),
+            Command::ShowTasks => return self.show_tasks(true),
+            Command::ToggleTasks => return self.show_tasks(!self.tasks.shown),
+            Command::Task(cmd) => return self.run_task_command(cmd),
+            Command::Undo | Command::Redo => return self.undo_or_redo(cmd == Command::Undo),
             _ => {}
         }
         let Some(doc) = &mut self.doc else { return Task::none() };
@@ -118,17 +151,15 @@ impl App {
             | Command::Exit
             | Command::About
             | Command::Licenses
-            | Command::ToggleBuiltinEditor => Task::none(),
+            | Command::ToggleBuiltinEditor
+            | Command::ShowMap
+            | Command::ShowTasks
+            | Command::ToggleTasks
+            | Command::Task(_)
+            | Command::Undo
+            | Command::Redo => Task::none(),
             Command::Save => self.save(None),
             Command::SaveAs => self.choose_file(FileAction::SaveAs(None)),
-            Command::Undo => {
-                doc.undo();
-                Task::none()
-            }
-            Command::Redo => {
-                doc.redo();
-                Task::none()
-            }
             Command::NewChild => {
                 let (n, serial) = doc.new_child();
                 self.warn_if_under_page(&[n]);
@@ -212,7 +243,8 @@ impl App {
                 // In the order the nodes were selected.
                 let selection = doc.selection().to_vec();
                 match doc.try_change(|map| commands::add_to_todo(map, &selection)) {
-                    Ok(created) => doc.select(created),
+                    // ToDo is hidden by the default filter: the selection stays.
+                    Ok(created) => self.status.set(format!("added to ToDo: {}", created.len())),
                     Err(e) => self.message(e),
                 }
                 Task::none()
@@ -410,8 +442,8 @@ impl App {
         let Some(doc) = &mut self.doc else { return Task::none() };
         doc.refresh_started();
         let Some(doc_dir) = self.doc_dir(show_errors) else { return Task::none() };
+        let Some(snapshot) = self.pages_snapshot(&doc_dir) else { return Task::none() };
         let Some(doc) = &self.doc else { return Task::none() };
-        let snapshot = next_steps::snapshot(doc.map(), &doc_dir);
         let generation = doc.generation();
         let today = Local::now().date_naive();
         self.search.updating = true;
@@ -421,16 +453,6 @@ impl App {
             }),
             Task::perform(blocking(move || crate::search::update_index(&doc_dir)), |r| MapMsg::IndexUpdated(r).into()),
         ])
-    }
-
-    /// Applies a Next Steps refresh computed for the map, unless another map
-    /// has been opened meanwhile.
-    pub(super) fn next_steps_computed(&mut self, generation: u64, update: &next_steps::Update) {
-        if let Some(doc) = &mut self.doc
-            && doc.generation() == generation
-        {
-            doc.apply_refresh(|map| next_steps::apply(map, update));
-        }
     }
 }
 

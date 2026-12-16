@@ -5,6 +5,7 @@ use super::file::AfterUnsaved;
 use super::{App, DIALOG_INPUT_ID, Message};
 use crate::mindmap::{MindMap, NodeId};
 use crate::pkm::commands;
+use crate::pkm::tasks::TaskId;
 use crate::pkm::{DocType, filter::Filter};
 use chrono::Local;
 use iced::Task;
@@ -31,6 +32,9 @@ pub enum Dialog {
 #[derive(Debug, Clone)]
 pub enum ConfirmAction {
     DeleteDocs(Vec<(NodeId, Option<DocType>)>),
+    CompleteTasks(Vec<TaskId>),
+    /// Takes these tasks out of root > ToDo.
+    RemoveTasks(Vec<NodeId>),
 }
 
 /// What an input dialog's value is for.
@@ -39,6 +43,10 @@ pub enum InputAction {
     Rename(NodeId, DocType),
     Filter,
     SetLink(NodeId),
+    EditTask(TaskId),
+    SetDueDate(TaskId),
+    /// A new task of a page, or of ToDo.
+    NewTask(Option<String>),
 }
 
 impl App {
@@ -89,7 +97,14 @@ impl App {
         }
         let task = match self.dialogs.pop_front() {
             None | Some(Dialog::Message(_) | Dialog::Unsaved(_) | Dialog::UnsavedPages(_)) => Task::none(),
-            Some(Dialog::Confirm { action: ConfirmAction::DeleteDocs(targets), .. }) => self.delete_docs(&targets),
+            Some(Dialog::Confirm { action, .. }) => match action {
+                ConfirmAction::DeleteDocs(targets) => self.delete_docs(&targets),
+                ConfirmAction::CompleteTasks(ids) => self.complete_tasks(ids, true),
+                ConfirmAction::RemoveTasks(nodes) => {
+                    self.remove_tasks(nodes, true);
+                    Task::none()
+                }
+            },
             Some(Dialog::Input { value, action, .. }) => self.input_done(Some(value), action),
         };
         Task::batch([task, self.after_dialog()])
@@ -156,29 +171,23 @@ impl App {
 
     /// Acts on an input dialog's value; None when it was cancelled.
     fn input_done(&mut self, value: Option<String>, action: InputAction) -> Task<Message> {
-        if let InputAction::Rename(id, kind) = action {
-            if let Some(v) = value.filter(|v| !v.is_empty()) {
-                self.rename_doc(id, kind, &v);
-            }
-            return Task::none();
-        }
-        let Some(doc) = &mut self.doc else { return Task::none() };
+        let (Some(value), Some(doc)) = (value, &mut self.doc) else { return Task::none() };
         match action {
-            InputAction::Rename(..) => {}
-            InputAction::Filter => {
-                // Cancelled: the current filter stays.
-                if let Some(v) = value {
-                    doc.set_filter(Filter::parse(&v, Local::now().date_naive()));
+            InputAction::Rename(id, kind) => {
+                if !value.is_empty() {
+                    self.rename_doc(id, kind, &value);
                 }
             }
+            InputAction::Filter => doc.set_filter(Filter::parse(&value, Local::now().date_naive())),
             InputAction::SetLink(id) => {
-                if let Some(v) = value
-                    && doc.map().exists(id)
-                {
-                    let v = v.trim();
+                if doc.map().exists(id) {
+                    let v = value.trim();
                     doc.change(|map| map.set_link(id, if v.is_empty() { None } else { Some(v) }));
                 }
             }
+            InputAction::EditTask(id) => return self.reword_task(&id, &value),
+            InputAction::SetDueDate(id) => return self.set_due_date(&id, &value),
+            InputAction::NewTask(page) => return self.new_task(page.as_deref(), &value),
         }
         Task::none()
     }

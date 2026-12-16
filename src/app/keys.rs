@@ -1,6 +1,6 @@
 //! Keyboard input: the shortcuts and arrow key navigation.
 
-use super::command::Command;
+use super::command::{Command, TaskCommand};
 use super::search_panel::{PanelFocus, SearchMsg};
 use super::{App, Message};
 use crate::mindmap::NodeId;
@@ -45,7 +45,8 @@ impl App {
                 _ => {}
             }
         }
-        let command = command_for_key(&key, modifiers);
+        let tasks = self.tasks.shown && self.doc.is_some();
+        let command = if tasks { task_command_for_key(&key, modifiers) } else { command_for_key(&key, modifiers) };
         // While typing in the search box only the function keys (and Ctrl+F,
         // which focuses the box again) reach the map.
         if self.search.focus == PanelFocus::Input && !is_function_key(&key) && command != Some(Command::Search) {
@@ -53,6 +54,10 @@ impl App {
         }
         match command {
             Some(cmd) => self.run_command(cmd),
+            None if tasks => {
+                self.navigate_tasks(&key);
+                Task::none()
+            }
             None => {
                 self.navigate(&key);
                 Task::none()
@@ -63,7 +68,7 @@ impl App {
     /// Escape closes what is open on top - a dialog, a menu, the search
     /// panel - or else centers the selected node.
     pub(super) fn on_escape(&mut self) -> Task<Message> {
-        if self.drag_cancel() {
+        if self.drag_cancel() || self.tasks.drag_cancel() {
             Task::none()
         } else if !self.dialogs.is_empty() {
             self.dialog_cancel()
@@ -198,6 +203,7 @@ pub fn command_for_key(key: &Key, m: Modifiers) -> Option<Command> {
             ("k", _) => SetLink,
             ("e", _) => EditText,
             ("q", _) => Exit,
+            ("t", _) => ToggleTasks,
             // `+` is Shift+`=` (US) or Shift+`;` (Japanese); the unshifted key works too.
             ("+" | "=" | ";", _) => ZoomIn,
             ("-", _) => ZoomOut,
@@ -206,6 +212,35 @@ pub fn command_for_key(key: &Key, m: Modifiers) -> Option<Command> {
         },
         _ => return None,
     })
+}
+
+/// The keyboard shortcuts while the tasks are shown: the commands for tasks on
+/// the keys their counterparts have on the map.
+pub fn task_command_for_key(key: &Key, m: Modifiers) -> Option<Command> {
+    use TaskCommand::*;
+    let ctrl = m.control() || m.command();
+    Some(Command::Task(match key {
+        Key::Named(named) => match (named, ctrl) {
+            (Named::Enter | Named::F1, false) => OpenPage,
+            (Named::F2, false) => Edit,
+            (Named::Space, false) => Complete,
+            (Named::Insert, false) => New,
+            (Named::F8, false) => Add,
+            (Named::F11 | Named::Delete, false) => Remove,
+            (Named::ArrowUp, true) => MoveUp,
+            (Named::ArrowDown, true) => MoveDown,
+            (Named::F6, false) => return Some(Command::Search),
+            (Named::F12, false) => return Some(Command::Update),
+            _ => return None,
+        },
+        Key::Character(c) if ctrl => match c.to_lowercase().as_str() {
+            "o" => OpenPage,
+            "e" => Edit,
+            "d" => DueDate,
+            _ => return command_for_key(key, m),
+        },
+        _ => return None,
+    }))
 }
 
 #[cfg(test)]
@@ -283,24 +318,44 @@ mod tests {
                 }
                 for alternative in shortcut.split(" / ") {
                     let (key, modifiers) = parse_shortcut(alternative);
-                    assert_eq!(command_for_key(&key, modifiers), Some(cmd), "{label}: {alternative}");
+                    let bound = match cmd {
+                        Command::Task(_) => task_command_for_key(&key, modifiers),
+                        _ => command_for_key(&key, modifiers),
+                    };
+                    assert_eq!(bound, Some(cmd), "{label}: {alternative}");
                 }
             }
         }
         assert_eq!(command_for_key(&Key::Named(Named::Escape), Modifiers::empty()), None);
     }
 
-    /// The README's table of PKM commands lists the PKM menu as it is.
+    /// What works in both views has the same keys in both.
     #[test]
-    fn readme_lists_the_pkm_menu() {
+    fn common_commands_have_the_same_keys_in_the_tasks_view() {
+        use super::super::view::MENUS;
+        let common = ["Save", "Save As...", "Exit", "Undo", "Redo", "Search", "Update Next Steps and Search Index"];
+        let switch = "Switch between Map and Tasks";
+        let items = || MENUS.iter().flat_map(|(_, items)| items.iter());
+        for name in common.into_iter().chain([switch]) {
+            let (_, shortcut, cmd) = items().find(|(label, ..)| *label == name).unwrap();
+            for alternative in shortcut.split(" / ") {
+                let (key, modifiers) = parse_shortcut(alternative);
+                assert_eq!(task_command_for_key(&key, modifiers), Some(*cmd), "{name}: {alternative}");
+            }
+        }
+    }
+
+    /// The README's tables of commands list the PKM and Task menus as they are.
+    #[test]
+    fn readme_lists_the_pkm_and_task_menus() {
         let readme = include_str!("../../README.md");
         let rows: Vec<String> = readme
             .lines()
             .filter(|l| l.starts_with('|'))
             .map(|l| l.split('|').map(str::trim).collect::<Vec<_>>().join("|"))
             .collect();
-        let (_, pkm) = super::super::view::MENUS.iter().find(|(name, _)| *name == "PKM").unwrap();
-        for (label, shortcut, _) in pkm.iter() {
+        let menus = super::super::view::MENUS.iter().filter(|(name, _)| ["PKM", "Task"].contains(name));
+        for (label, shortcut, _) in menus.flat_map(|(_, items)| items.iter()) {
             let row = format!("|{shortcut}|{label}|");
             assert!(rows.contains(&row), "README has no row {row}");
         }

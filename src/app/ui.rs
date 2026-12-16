@@ -63,12 +63,13 @@ fn menu_x<C>(menus: &[Menu<C>], index: usize, padding: f32) -> f32 {
 }
 
 /// The menu bar: a button per menu, `open` the open one; a press opens or
-/// closes a menu with `on_menu`.
+/// closes a menu with `on_menu`. `end` goes to its right end.
 pub fn menu_bar<'a, C, M: Clone + 'a>(
     menus: &[Menu<C>],
     open: Option<usize>,
     style: MenuStyle,
     on_menu: impl Fn(Option<usize>) -> M,
+    end: Option<Element<'a, M>>,
 ) -> Element<'a, M> {
     let mut bar = row![].spacing(0);
     for (i, (label, _)) in menus.iter().enumerate() {
@@ -93,6 +94,9 @@ pub fn menu_bar<'a, C, M: Clone + 'a>(
                 })
                 .on_press(on_menu(if is_open { None } else { Some(i) })),
         );
+    }
+    if let Some(end) = end {
+        bar = bar.push(space().width(Fill)).push(end);
     }
     container(bar)
         .width(Fill)

@@ -1,6 +1,6 @@
 //! Rendering: the menu bar, the mind map, the search panel, dialogs.
 
-use super::command::Command;
+use super::command::{Command, TaskCommand};
 use super::dialog::Dialog;
 use super::doc::{Doc, Draft};
 use super::drag::DropPlace;
@@ -59,17 +59,17 @@ const EDGE_BRANCH: f32 = 0.5;
 const EDGE_RADIUS: f32 = 12.0;
 
 const EDGE_COLOR: Color = Color::from_rgb(0.55, 0.58, 0.62);
-const SELECTED_BG: Color = Color::from_rgb(0.80, 0.88, 1.0);
-const SELECTED_BORDER: Color = Color::from_rgb(0.23, 0.48, 0.90);
-const MAP_BG: Color = Color::WHITE;
-const MUTED: Color = Color::from_rgb(0.40, 0.42, 0.46);
+pub const SELECTED_BG: Color = Color::from_rgb(0.80, 0.88, 1.0);
+pub const SELECTED_BORDER: Color = Color::from_rgb(0.23, 0.48, 0.90);
+pub const MAP_BG: Color = Color::WHITE;
+pub const MUTED: Color = Color::from_rgb(0.40, 0.42, 0.46);
 const CHECK_COLOR: Color = Color::from_rgb(0.13, 0.60, 0.25);
 const HIGHLIGHT_BG: Color = Color::from_rgb(1.0, 0.878, 0.4);
-const LINK_COLOR: Color = Color::from_rgb(0.2, 0.4, 0.8);
-const RED: Color = Color::from_rgb(0.8, 0.2, 0.2);
+pub const LINK_COLOR: Color = Color::from_rgb(0.2, 0.4, 0.8);
+pub const RED: Color = Color::from_rgb(0.8, 0.2, 0.2);
 /// The menu and status bars.
-const BAR_BG: Color = Color::from_rgb(0.95, 0.96, 0.97);
-const BAR_BORDER: Color = Color::from_rgb(0.85, 0.86, 0.88);
+pub const BAR_BG: Color = Color::from_rgb(0.95, 0.96, 0.97);
+pub const BAR_BORDER: Color = Color::from_rgb(0.85, 0.86, 0.88);
 const MENU_OPEN_BG: Color = Color::from_rgb(0.88, 0.90, 0.94);
 const PANEL_BORDER: Color = Color::from_rgb(0.8, 0.82, 0.85);
 
@@ -141,6 +141,9 @@ pub const MENUS: &[Menu<Command>] = &[
     (
         "View",
         &[
+            ("Map", "", Command::ShowMap),
+            ("Tasks", "", Command::ShowTasks),
+            ("Switch between Map and Tasks", "Ctrl+T", Command::ToggleTasks),
             ("Zoom In", "Ctrl++", Command::ZoomIn),
             ("Zoom Out", "Ctrl+-", Command::ZoomOut),
             ("Reset Zoom", "Ctrl+0", Command::ZoomReset),
@@ -167,6 +170,24 @@ pub const MENUS: &[Menu<Command>] = &[
             ("Find Unlinked", "", Command::FindUnlinked),
             ("Open Externally", "", Command::OpenExternally),
             ("Use Built-in Editor", "", Command::ToggleBuiltinEditor),
+        ],
+    ),
+    (
+        "Task",
+        &[
+            ("Complete", "Space", Command::Task(TaskCommand::Complete)),
+            ("Open Page", "Enter / F1 / Ctrl+O", Command::Task(TaskCommand::OpenPage)),
+            ("Show in Map", "", Command::Task(TaskCommand::ShowInMap)),
+            ("New Task...", "Insert", Command::Task(TaskCommand::New)),
+            ("Edit Task...", "F2 / Ctrl+E", Command::Task(TaskCommand::Edit)),
+            ("Due Date...", "Ctrl+D", Command::Task(TaskCommand::DueDate)),
+            ("Move to Top", "", Command::Task(TaskCommand::MoveToTop)),
+            ("Move Up", "Ctrl+Up", Command::Task(TaskCommand::MoveUp)),
+            ("Move Down", "Ctrl+Down", Command::Task(TaskCommand::MoveDown)),
+            ("Add to ToDo", "F8", Command::Task(TaskCommand::Add)),
+            ("Remove from ToDo", "F11 / Delete", Command::Task(TaskCommand::Remove)),
+            ("Fold All", "", Command::Task(TaskCommand::FoldAll)),
+            ("Unfold All", "", Command::Task(TaskCommand::UnfoldAll)),
         ],
     ),
     ("Help", &[("About Mind PKM...", "", Command::About), ("Licenses...", "", Command::Licenses)]),
@@ -345,11 +366,11 @@ impl App {
 
     /// The map window: the menu bar, the map (or a welcome), the search
     /// panel, the status bar, an open menu and the dialog on top.
-    fn map_window(&self) -> Element<'_, MapMsg> {
+    pub(super) fn map_window(&self) -> Element<'_, MapMsg> {
         let body: Element<MapMsg> = match &self.doc {
             None => self.welcome(),
             Some(doc) => {
-                let map = self.map_view(doc);
+                let map = if self.tasks.shown { self.tasks_view() } else { self.map_view(doc) };
                 if self.search.open {
                     column![
                         container(map).height(Fill),
@@ -367,7 +388,7 @@ impl App {
             layers = layers.push(self.menu_dropdown(i));
         }
         if let Some(menu) = self.context_menu {
-            let entries = ui::context_entries(MENUS, if menu.on_node { NODE_MENU } else { MAP_MENU });
+            let entries = self.context_entries(menu.of);
             layers = layers.push(ui::context_menu(
                 &entries,
                 menu.at,
@@ -404,16 +425,33 @@ impl App {
     }
 
     fn menu_bar(&self) -> Element<'_, MapMsg> {
-        ui::menu_bar(MENUS, self.menu, MENU_STYLE, MapMsg::Menu)
+        ui::menu_bar(MENUS, self.menu, MENU_STYLE, MapMsg::Menu, self.view_tabs())
     }
 
     fn menu_dropdown(&self, index: usize) -> Element<'_, MapMsg> {
         let builtin = self.editor_prefs.builtin;
-        let checked = move |cmd| cmd == Command::ToggleBuiltinEditor && builtin;
-        ui::menu_dropdown(MENUS, index, MENU_STYLE, checked, |cmd| Some(MapMsg::Command(cmd)), MapMsg::Menu)
+        let (has_map, tasks) = (self.doc.is_some(), self.tasks.shown);
+        let checked = move |cmd| match cmd {
+            Command::ToggleBuiltinEditor => builtin,
+            Command::ShowMap => has_map && !tasks,
+            Command::ShowTasks => has_map && tasks,
+            _ => false,
+        };
+        let on_command = |cmd| self.enabled(cmd).then_some(MapMsg::Command(cmd));
+        ui::menu_dropdown(MENUS, index, MENU_STYLE, checked, on_command, MapMsg::Menu)
     }
 
     fn status_bar(&self) -> Element<'_, MapMsg> {
+        if self.doc.is_some() && self.tasks.shown {
+            let count = match self.tasks.selected().len() {
+                0 => String::new(),
+                n => format!("{n} selected"),
+            };
+            return status_line(row![
+                text(count).size(11).color(MUTED).width(Fill),
+                text(self.status.text().to_string()).size(11).color(MUTED).wrapping(Wrapping::None),
+            ]);
+        }
         let (filter, path) = match &self.doc {
             Some(doc) => (
                 format!("Filter: {}", doc.filter().label()),
@@ -421,20 +459,12 @@ impl App {
             ),
             None => (String::new(), String::new()),
         };
-        container(
-            row![
-                container(text(path).size(11).color(MUTED).wrapping(Wrapping::None)).width(Fill).clip(true),
-                text(self.status.text().to_string()).size(11).color(MUTED).wrapping(Wrapping::None),
-                text(filter).size(11).color(MUTED),
-                text(format!("Zoom: {:.0}%", self.viewport.zoom() * 100.0)).size(11).color(MUTED),
-            ]
-            .spacing(16),
-        )
-        .padding([3, 8])
-        .width(Fill)
-        .clip(true)
-        .style(|_| container::background(BAR_BG))
-        .into()
+        status_line(row![
+            container(text(path).size(11).color(MUTED).wrapping(Wrapping::None)).width(Fill).clip(true),
+            text(self.status.text().to_string()).size(11).color(MUTED).wrapping(Wrapping::None),
+            text(filter).size(11).color(MUTED),
+            text(format!("Zoom: {:.0}%", self.viewport.zoom() * 100.0)).size(11).color(MUTED),
+        ])
     }
 
     // --- The map ---
@@ -732,6 +762,11 @@ impl App {
         };
         ui::dialog(vec![body], buttons, DIALOG_STYLE)
     }
+}
+
+/// The status bar with these texts.
+fn status_line<'a>(texts: iced::widget::Row<'a, MapMsg>) -> Element<'a, MapMsg> {
+    container(texts.spacing(16)).padding([3, 8]).width(Fill).clip(true).style(|_| container::background(BAR_BG)).into()
 }
 
 const FILE_COLUMN: f32 = 260.0;

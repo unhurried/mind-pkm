@@ -1,0 +1,723 @@
+//! The tasks of the Tasks view: the lists made from the map and the pages'
+//! Next Steps, and the changes of the map that go with a change of a task.
+//!
+//! A task of a page is an item of its Next Steps; the map holds copies of it:
+//! under root > ToDo (`<item> (<page>)`, linking the page), under its Due
+//! Today and Past Due, and among the children of the page's node. The page's
+//! line is the original (see `steps`), so a change is made there first.
+
+use super::next_steps::PageSteps;
+use super::steps::Step;
+use super::{
+    DATE_FORMAT, DUE_TODAY_NODE_NAME, DocType, PAST_DUE_NODE_NAME, TODO_NODE_NAME, doc_type, due_date_of, linked_file,
+    page_file, page_name_of, todo_item_suffix, todo_item_text,
+};
+use crate::mindmap::{ICON_CHECKMARK, MindMap, NodeId};
+use crate::paths;
+use chrono::NaiveDate;
+use std::collections::HashSet;
+use std::path::Path;
+
+/// The length of a date at the start of a task, `yy/MM/dd`.
+const DATE_LENGTH: usize = 8;
+
+/// An item of a page's Next Steps.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PageItem {
+    pub page: String,
+    pub item: String,
+}
+
+/// What a task is known by, whatever changes around it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TaskId {
+    /// A node below root > ToDo.
+    Node(NodeId),
+    /// An item of a page, in the list of all Next Steps.
+    Item(PageItem),
+}
+
+/// What a section of a list is headed with.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Heading {
+    PastDue,
+    DueToday,
+    ToDo,
+    Page(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub heading: Heading,
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Task {
+    pub id: TaskId,
+    /// The date it starts with, as written and as a date.
+    pub due: Option<(String, NaiveDate)>,
+    /// Without the date and the name of the page.
+    pub text: String,
+    /// The item it is, or is a copy of; None for a task of the map alone.
+    pub origin: Option<PageItem>,
+    /// The page it belongs to: that of its item, or the one its node links.
+    pub page: Option<String>,
+    /// Whether Open has something to open.
+    pub opens: bool,
+    /// Has the checkmark icon.
+    pub checked: bool,
+    /// Is a direct child of root > ToDo, or has a copy there.
+    pub in_todo: bool,
+    /// The texts of the nodes below it, or of the item's notes, with their
+    /// depth (from 0).
+    pub children: Vec<(usize, String)>,
+}
+
+/// Where tasks of root > ToDo are moved to among each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveTo {
+    Top,
+    Up,
+    Down,
+    Before(NodeId),
+    After(NodeId),
+}
+
+/// The columns a tab counts for in the indentation of notes.
+const NOTE_TAB_WIDTH: usize = 4;
+
+const NO_TODO_NODE: &str = "ToDo node is missing.";
+
+impl Task {
+    /// The task of a node below root > ToDo.
+    fn of_node(map: &MindMap, id: NodeId, doc_dir: Option<&Path>, in_todo: bool) -> Task {
+        let origin = doc_dir.and_then(|d| origin_of(map, id, d));
+        let text = map.text(id);
+        let (due, text) = split_date(origin.as_ref().map_or(&text, |o| &o.item));
+        Task {
+            id: TaskId::Node(id),
+            due,
+            text,
+            page: origin.as_ref().map(|o| o.page.clone()).or_else(|| page_linked(map, id, doc_dir?)),
+            opens: linked_file(map, id).is_some() || (map.link(id).is_some() && map.link_node(id).is_none()),
+            origin,
+            checked: map.has_icon(id, ICON_CHECKMARK),
+            in_todo,
+            children: below(map, id),
+        }
+    }
+}
+
+/// The texts of the nodes below `id`, with their depth (from 0).
+fn below(map: &MindMap, id: NodeId) -> Vec<(usize, String)> {
+    let depth = map.depth(id) + 1;
+    map.preorder(id).into_iter().skip(1).map(|n| (map.depth(n) - depth, map.text(n))).collect()
+}
+
+/// The page of the document directory a node links, directly or through
+/// another node.
+fn page_linked(map: &MindMap, id: NodeId, doc_dir: &Path) -> Option<String> {
+    let file = linked_file(map, id)?;
+    let page = page_name_of(&file)?;
+    paths::same_file(&file, &page_file(doc_dir, &page)).then_some(page)
+}
+
+/// The notes of an item as they are read: without their list markers and
+/// blank lines, each with its depth by its indentation.
+pub fn note_lines(notes: &[String]) -> Vec<(usize, String)> {
+    let mut indents: Vec<usize> = Vec::new();
+    let lines = notes.iter().filter(|l| !l.trim().is_empty());
+    lines
+        .map(|line| {
+            let text = line.trim_start();
+            let indent =
+                line[..line.len() - text.len()].chars().map(|c| if c == '\t' { NOTE_TAB_WIDTH } else { 1 }).sum();
+            while indents.last().is_some_and(|&i| i >= indent) {
+                indents.pop();
+            }
+            indents.push(indent);
+            let text = text.strip_prefix("* ").or_else(|| text.strip_prefix("- ")).unwrap_or(text);
+            (indents.len() - 1, text.trim_end().to_string())
+        })
+        .collect()
+}
+
+fn todo_node(map: &MindMap) -> Option<NodeId> {
+    map.find_child_by_text(map.root(), TODO_NODE_NAME)
+}
+
+/// Whether the node, a child of root > ToDo, is its Due Today or Past Due.
+fn is_collection(map: &MindMap, id: NodeId) -> bool {
+    [DUE_TODAY_NODE_NAME, PAST_DUE_NODE_NAME].contains(&map.text_ref(id).as_ref())
+}
+
+/// The date a task's text starts with, and the text after it.
+fn split_date(text: &str) -> (Option<(String, NaiveDate)>, String) {
+    match due_date_of(text) {
+        Some(date) => (Some((text[..DATE_LENGTH].to_string(), date)), text[DATE_LENGTH..].trim_start().to_string()),
+        None => (None, text.to_string()),
+    }
+}
+
+/// The sections of the ToDo list; None when the map has no ToDo node.
+pub fn todo_list(map: &MindMap, doc_dir: Option<&Path>) -> Option<Vec<Section>> {
+    let todo = todo_node(map)?;
+    let tasks = |nodes: Vec<NodeId>, in_todo| -> Vec<Task> {
+        nodes.into_iter().map(|n| Task::of_node(map, n, doc_dir, in_todo)).collect()
+    };
+    let collection = |name| map.find_child_by_text(todo, name).map_or_else(Vec::new, |n| tasks(map.children(n), false));
+    let own = map.children(todo).into_iter().filter(|&n| !is_collection(map, n)).collect();
+    Some(vec![
+        Section { heading: Heading::PastDue, tasks: collection(PAST_DUE_NODE_NAME) },
+        Section { heading: Heading::DueToday, tasks: collection(DUE_TODAY_NODE_NAME) },
+        Section { heading: Heading::ToDo, tasks: tasks(own, true) },
+    ])
+}
+
+/// The items that have a copy among the direct children of root > ToDo.
+fn items_in_todo(map: &MindMap, doc_dir: &Path) -> HashSet<PageItem> {
+    let nodes = todo_node(map).map_or_else(Vec::new, |t| map.children(t));
+    nodes.into_iter().filter_map(|n| origin_of(map, n, doc_dir)).collect()
+}
+
+/// The sections of the list of all Next Steps.
+pub fn page_list(map: &MindMap, doc_dir: Option<&Path>, pages: &[PageSteps]) -> Vec<Section> {
+    let in_todo = doc_dir.map(|d| items_in_todo(map, d)).unwrap_or_default();
+    let section = |p: &PageSteps| {
+        let task = |step: &Step| {
+            let origin = PageItem { page: p.page.clone(), item: step.text.clone() };
+            let (due, text) = split_date(&step.text);
+            Task {
+                id: TaskId::Item(origin.clone()),
+                due,
+                text,
+                in_todo: in_todo.contains(&origin),
+                origin: Some(origin),
+                page: Some(p.page.clone()),
+                opens: true,
+                checked: false,
+                children: note_lines(&step.notes),
+            }
+        };
+        Section { heading: Heading::Page(p.page.clone()), tasks: p.items.iter().map(task).collect() }
+    };
+    pages.iter().filter(|p| !p.items.is_empty()).map(section).collect()
+}
+
+/// The item of a page the node is a copy of: `<item> (<page>)` linking
+/// `<docDir>/<page>.md`.
+pub fn origin_of(map: &MindMap, id: NodeId, doc_dir: &Path) -> Option<PageItem> {
+    let file = map.link_file(id)?;
+    let page = page_name_of(&file)?;
+    let item = map.text_ref(id).strip_suffix(&todo_item_suffix(&page))?.to_string();
+    paths::same_file(&file, &page_file(doc_dir, &page)).then_some(PageItem { page, item })
+}
+
+/// The copies of an item under root > ToDo, with whether each is in one of
+/// the collections there.
+fn copies_in_todo(map: &MindMap, doc_dir: &Path, item: &PageItem) -> Vec<(NodeId, bool)> {
+    let Some(todo) = todo_node(map) else { return Vec::new() };
+    let mut nodes = Vec::new();
+    for n in map.children(todo) {
+        if is_collection(map, n) {
+            nodes.extend(map.children(n).into_iter().map(|c| (c, true)));
+        } else {
+            nodes.push((n, false));
+        }
+    }
+    nodes.retain(|&(n, _)| origin_of(map, n, doc_dir).as_ref() == Some(item));
+    nodes
+}
+
+/// The nodes that stand for the page, in the order of the map.
+fn page_nodes<'a>(map: &'a MindMap, doc_dir: &'a Path, page: &'a str) -> impl Iterator<Item = NodeId> + 'a {
+    map.preorder(map.root())
+        .into_iter()
+        .filter(move |&n| map.text_ref(n) == page && doc_type(map, n, doc_dir) == Some(DocType::Page))
+}
+
+/// The copies of an item among the children of its page's nodes.
+fn copies_below_pages(map: &MindMap, doc_dir: &Path, item: &PageItem) -> Vec<NodeId> {
+    page_nodes(map, doc_dir, &item.page).filter_map(|n| map.find_child_by_text(n, &item.item)).collect()
+}
+
+/// Takes the copies of an item off the map.
+pub fn delete_copies(map: &mut MindMap, doc_dir: &Path, item: &PageItem) {
+    let in_todo = copies_in_todo(map, doc_dir, item).into_iter().map(|(n, _)| n);
+    for n in in_todo.chain(copies_below_pages(map, doc_dir, item)).collect::<Vec<_>>() {
+        map.delete(n);
+    }
+}
+
+/// Changes the text of the copies of an item, which stay where they are;
+/// only those in Due Today and Past Due go when the new date isn't theirs.
+pub fn reword_copies(map: &mut MindMap, doc_dir: &Path, item: &PageItem, new: &str, today: NaiveDate) {
+    for n in copies_below_pages(map, doc_dir, item) {
+        map.set_text(n, new);
+    }
+    let due = due_date_of(new);
+    for (n, collected) in copies_in_todo(map, doc_dir, item) {
+        let collection = map.parent(n).filter(|_| collected).map(|p| map.text(p));
+        let fits = match collection.as_deref() {
+            Some(DUE_TODAY_NODE_NAME) => due == Some(today),
+            Some(_) => due.is_some_and(|d| d < today),
+            None => true,
+        };
+        if fits {
+            map.set_text(n, &todo_item_text(new, &item.page));
+        } else {
+            map.delete(n);
+        }
+    }
+}
+
+/// Puts items of pages at the top of root > ToDo, in order, but those there
+/// already. Returns the new nodes.
+pub fn add_to_todo(map: &mut MindMap, doc_dir: &Path, items: &[PageItem]) -> Result<Vec<NodeId>, String> {
+    let todo = todo_node(map).ok_or(NO_TODO_NODE)?;
+    let there = items_in_todo(map, doc_dir);
+    let mut added = Vec::new();
+    for item in items.iter().filter(|i| !there.contains(i)) {
+        // In ToDo itself it is no longer listed in a collection.
+        for (n, _) in copies_in_todo(map, doc_dir, item) {
+            map.delete(n);
+        }
+        let n = map.create_child(todo, Some(added.len()));
+        map.set_text(n, &todo_item_text(&item.item, &item.page));
+        map.set_link_file(n, &page_file(doc_dir, &item.page));
+        added.push(n);
+    }
+    Ok(added)
+}
+
+/// Adds a task of the map alone at the top of root > ToDo.
+pub fn new_task(map: &mut MindMap, text: &str) -> Result<NodeId, String> {
+    let todo = todo_node(map).ok_or(NO_TODO_NODE)?;
+    let n = map.create_child(todo, Some(0));
+    map.set_text(n, text);
+    Ok(n)
+}
+
+/// Moves tasks of root > ToDo among each other, keeping their order; Due
+/// Today and Past Due stay where they are among the children (but below a
+/// task moved to the top).
+pub fn move_tasks(map: &mut MindMap, nodes: &[NodeId], to: MoveTo) {
+    let Some(todo) = todo_node(map) else { return };
+    let children = map.children(todo);
+    let mut order: Vec<NodeId> = children.iter().copied().filter(|&n| !is_collection(map, n)).collect();
+    let moved: Vec<NodeId> = order.iter().copied().filter(|n| nodes.contains(n)).collect();
+    let is_moved = |n: &NodeId| moved.contains(n);
+    match to {
+        MoveTo::Top => {
+            let rest = children.iter().copied().filter(|n| !is_moved(n));
+            let all: Vec<NodeId> = moved.iter().copied().chain(rest).collect();
+            return reorder(map, todo, &all);
+        }
+        MoveTo::Up => {
+            for i in 1..order.len() {
+                if is_moved(&order[i]) && !is_moved(&order[i - 1]) {
+                    order.swap(i, i - 1);
+                }
+            }
+        }
+        MoveTo::Down => {
+            for i in (1..order.len()).rev() {
+                if is_moved(&order[i - 1]) && !is_moved(&order[i]) {
+                    order.swap(i, i - 1);
+                }
+            }
+        }
+        MoveTo::Before(target) | MoveTo::After(target) => {
+            if is_moved(&target) || !order.contains(&target) {
+                return;
+            }
+            order.retain(|n| !is_moved(n));
+            let at = order.iter().position(|&n| n == target).expect("kept") + usize::from(to == MoveTo::After(target));
+            order.splice(at..at, moved.iter().copied());
+        }
+    }
+    let mut tasks = order.into_iter();
+    let all: Vec<NodeId> = children
+        .iter()
+        .map(|&n| if is_collection(map, n) { n } else { tasks.next().expect("as many tasks as before") })
+        .collect();
+    reorder(map, todo, &all);
+}
+
+/// Puts the children of `parent` in the order given, touching only those
+/// that are not in place.
+fn reorder(map: &mut MindMap, parent: NodeId, order: &[NodeId]) {
+    for (i, &n) in order.iter().enumerate() {
+        if map.index_in_parent(n) != Some(i) {
+            map.move_node(n, parent, Some(i));
+        }
+    }
+}
+
+/// The node of the page `page`, for showing it on the map: one outside root
+/// > ToDo if there is one.
+pub fn page_node(map: &MindMap, doc_dir: &Path, page: &str) -> Option<NodeId> {
+    let todo = todo_node(map);
+    let nodes: Vec<NodeId> = page_nodes(map, doc_dir, page).collect();
+    let outside = nodes.iter().find(|&&n| todo.is_none_or(|t| !map.is_ancestor(t, n)));
+    outside.or(nodes.first()).copied()
+}
+
+/// What is deleted with the node and is nowhere else: the texts below it
+/// with their depth, but none for the node of a page, whose children are
+/// only copies of its Next Steps.
+pub fn own_children(map: &MindMap, id: NodeId, doc_dir: Option<&Path>) -> Vec<(usize, String)> {
+    if doc_dir.is_some_and(|d| doc_type(map, id, d) == Some(DocType::Page)) { Vec::new() } else { below(map, id) }
+}
+
+/// What is below the copies of an item under root > ToDo, and is deleted
+/// with them.
+pub fn children_of_copies(map: &MindMap, doc_dir: &Path, item: &PageItem) -> Vec<(usize, String)> {
+    copies_in_todo(map, doc_dir, item).into_iter().flat_map(|(n, _)| below(map, n)).collect()
+}
+
+/// The date an answer names: `yy/MM/dd`, a day there is.
+pub fn parse_date(text: &str) -> Option<NaiveDate> {
+    let text = text.trim();
+    // `due_date_of` takes a day past the end of its month as the last one.
+    due_date_of(text).filter(|d| d.format(DATE_FORMAT).to_string() == text)
+}
+
+/// The task's text with `date` in front, in place of the date there.
+pub fn with_date(text: &str, date: Option<NaiveDate>) -> String {
+    let (_, text) = split_date(text);
+    match date {
+        Some(date) => format!("{} {text}", date.format(DATE_FORMAT)),
+        None => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::next_steps;
+    use super::super::testutil::Fixture;
+    use super::*;
+
+    fn today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2024, 5, 10).unwrap()
+    }
+
+    fn item(page: &str, item: &str) -> PageItem {
+        PageItem { page: page.into(), item: item.into() }
+    }
+
+    /// A page with these Next Steps, and its node below the root.
+    fn page(f: &mut Fixture, name: &str, items: &[&str]) -> NodeId {
+        let lines: String = items.iter().map(|i| format!("* {i}\n")).collect();
+        f.write_page(name, &format!("### Next Steps\n\n{lines}"));
+        let root = f.map.root();
+        f.add_page_node(root, name)
+    }
+
+    /// `<text> (<page>)` linking the page, below `parent`.
+    fn copy(f: &mut Fixture, parent: NodeId, text: &str, page: &str) -> NodeId {
+        let n = f.add_page_node(parent, page);
+        f.map.set_text(n, &todo_item_text(text, page));
+        n
+    }
+
+    fn refresh(f: &mut Fixture) -> Vec<PageSteps> {
+        let update = next_steps::compute(&next_steps::snapshot(&f.map, &f.doc_dir), today());
+        next_steps::apply(&mut f.map, &update);
+        update.pages
+    }
+
+    fn headings(sections: &[Section]) -> Vec<(Heading, usize)> {
+        sections.iter().map(|s| (s.heading.clone(), s.tasks.len())).collect()
+    }
+
+    fn texts(section: &Section) -> Vec<&str> {
+        section.tasks.iter().map(|t| t.text.as_str()).collect()
+    }
+
+    fn todo_texts(f: &Fixture) -> Vec<String> {
+        let due = [DUE_TODAY_NODE_NAME, PAST_DUE_NODE_NAME];
+        f.texts(f.todo).into_iter().filter(|t| !due.contains(&t.as_str())).collect()
+    }
+
+    #[test]
+    fn the_todo_list_has_its_three_sections_in_order() {
+        let mut f = Fixture::new();
+        page(&mut f, "P", &["step A", "24/05/09 pay the bill", "24/05/01 late"]);
+        let todo = f.todo;
+        copy(&mut f, todo, "step A", "P");
+        f.add_child(todo, "call the bank");
+        copy(&mut f, todo, "24/05/01 late", "P");
+        refresh(&mut f);
+        let list = todo_list(&f.map, Some(&f.doc_dir)).unwrap();
+        assert_eq!(headings(&list), [(Heading::PastDue, 1), (Heading::DueToday, 0), (Heading::ToDo, 3)]);
+        // The overdue item in ToDo is listed there, at its place.
+        assert_eq!(texts(&list[2]), ["step A", "call the bank", "late"]);
+        let [past, step, bank] = [&list[0].tasks[0], &list[2].tasks[0], &list[2].tasks[1]];
+        assert_eq!(past.due, Some(("24/05/09".into(), NaiveDate::from_ymd_opt(2024, 5, 9).unwrap())));
+        assert_eq!(
+            (past.text.as_str(), past.origin.clone()),
+            ("pay the bill", Some(item("P", "24/05/09 pay the bill")))
+        );
+        assert!(!past.in_todo && step.in_todo && past.opens);
+        assert_eq!((&bank.due, &bank.origin, bank.opens), (&None, &None, false));
+    }
+
+    #[test]
+    fn a_map_without_todo_has_no_todo_list() {
+        assert_eq!(todo_list(&MindMap::new("root"), None), None);
+    }
+
+    #[test]
+    fn a_todo_row_shows_the_checkmark_and_the_nodes_below_it() {
+        let mut f = Fixture::new();
+        let todo = f.todo;
+        let a = f.add_child(todo, "a");
+        let a1 = f.add_child(a, "a1");
+        f.add_child(a1, "a11");
+        f.add_child(a, "a2");
+        f.map.add_icon(a, ICON_CHECKMARK);
+        let list = todo_list(&f.map, None).unwrap();
+        let task = &list[2].tasks[0];
+        assert!(task.checked);
+        assert_eq!(task.children, [(0, "a1".into()), (1, "a11".into()), (0, "a2".into())]);
+    }
+
+    #[test]
+    fn only_a_copy_of_an_item_has_an_origin() {
+        let mut f = Fixture::new();
+        let node = page(&mut f, "P", &["step A"]);
+        let todo = f.todo;
+        let dir = f.doc_dir.clone();
+        let good = copy(&mut f, todo, "step A", "P");
+        assert_eq!(origin_of(&f.map, good, &dir), Some(item("P", "step A")));
+        // Its text doesn't name the page it links.
+        let other = copy(&mut f, todo, "step A", "P");
+        f.map.set_text(other, "step A (Q)");
+        // It links a file outside the document directory.
+        let outside = f.add_child(todo, "read it (notes)");
+        let file = f.dir.path().join("notes.md");
+        f.map.set_link_file(outside, &file);
+        // It links the node of a page.
+        let whole = f.add_child(todo, "P");
+        let link = format!("#{}", f.map.freeplane_id(node));
+        f.map.set_link(whole, Some(&link));
+        for n in [other, outside, whole] {
+            assert_eq!(origin_of(&f.map, n, &dir), None);
+        }
+        // All of them have something to open, though.
+        let list = todo_list(&f.map, Some(&dir)).unwrap();
+        assert!(list[2].tasks.iter().all(|t| t.opens));
+    }
+
+    #[test]
+    fn all_next_steps_are_listed_by_page_in_the_order_of_the_map() {
+        let mut f = Fixture::new();
+        let todo = f.todo;
+        f.write_page("Only", "### Next Steps\n* from todo\n");
+        f.add_page_node(todo, "Only");
+        page(&mut f, "B", &["one", "two", "three", "24/05/09 four", "five"]);
+        page(&mut f, "A", &["step A"]);
+        page(&mut f, "Empty", &[]);
+        // Linked again, and only from an archive.
+        let root = f.map.root();
+        f.add_page_node(root, "B");
+        let archive = f.add_child(root, "Archive");
+        f.write_page("Old", "### Next Steps\n* old step\n");
+        f.add_page_node(archive, "Old");
+        copy(&mut f, todo, "24/05/09 four", "B");
+        let pages = refresh(&mut f);
+        let list = page_list(&f.map, Some(&f.doc_dir), &pages);
+        let page = |n: &str| Heading::Page(n.into());
+        assert_eq!(headings(&list), [(page("B"), 5), (page("A"), 1), (page("Only"), 1)]);
+        assert_eq!(texts(&list[0]), ["one", "two", "three", "four", "five"]);
+        assert_eq!(list[0].tasks.iter().map(|t| t.in_todo).collect::<Vec<_>>(), [false, false, false, true, false]);
+        assert_eq!(list[0].tasks[3].id, TaskId::Item(item("B", "24/05/09 four")));
+    }
+
+    #[test]
+    fn deleting_the_copies_leaves_everything_else() {
+        let mut f = Fixture::new();
+        let node = page(&mut f, "P", &["24/05/09 step A", "step B"]);
+        let other = page(&mut f, "Q", &["24/05/09 step A"]);
+        refresh(&mut f);
+        let todo = f.todo;
+        copy(&mut f, todo, "24/05/09 step A", "P");
+        f.add_child(todo, "24/05/09 step A (P)");
+        let dir = f.doc_dir.clone();
+        delete_copies(&mut f.map, &dir, &item("P", "24/05/09 step A"));
+        assert_eq!(f.texts(node), ["step B"]);
+        assert_eq!(f.texts(other), ["24/05/09 step A"]);
+        // The one that links nothing is no copy.
+        assert_eq!(todo_texts(&f), ["24/05/09 step A (P)"]);
+        let past_due = f.map.find_child_by_text(todo, PAST_DUE_NODE_NAME).unwrap();
+        assert_eq!(f.texts(past_due), ["24/05/09 step A (Q)"]);
+    }
+
+    #[test]
+    fn rewording_keeps_the_nodes_and_their_place() {
+        let mut f = Fixture::new();
+        let node = page(&mut f, "P", &["step A", "step B"]);
+        refresh(&mut f);
+        let todo = f.todo;
+        f.map.set_text(todo, TODO_NODE_NAME);
+        let first = f.map.create_child(todo, Some(0));
+        f.map.set_text(first, "first");
+        let a = copy(&mut f, todo, "step A", "P");
+        f.map.move_node(a, todo, Some(1));
+        f.map.add_icon(a, "idea");
+        let dir = f.doc_dir.clone();
+        reword_copies(&mut f.map, &dir, &item("P", "step A"), "step A with Bob", today());
+        assert_eq!(f.map.children(todo)[1], a);
+        assert_eq!(f.map.text(a), "step A with Bob (P)");
+        assert!(f.map.has_icon(a, "idea"));
+        assert_eq!(f.texts(node), ["step A with Bob", "step B"]);
+    }
+
+    #[test]
+    fn a_reworded_task_leaves_past_due_when_it_is_no_longer_overdue() {
+        let mut f = Fixture::new();
+        page(&mut f, "P", &["24/05/09 pay", "24/05/08 call"]);
+        refresh(&mut f);
+        let dir = f.doc_dir.clone();
+        reword_copies(&mut f.map, &dir, &item("P", "24/05/09 pay"), "24/06/01 pay", today());
+        reword_copies(&mut f.map, &dir, &item("P", "24/05/08 call"), "24/05/07 call", today());
+        let past_due = f.map.find_child_by_text(f.todo, PAST_DUE_NODE_NAME).unwrap();
+        assert_eq!(f.texts(past_due), ["24/05/07 call (P)"]);
+    }
+
+    #[test]
+    fn items_are_added_at_the_top_of_todo_once() {
+        let mut f = Fixture::new();
+        page(&mut f, "P", &["a1", "b1", "24/05/09 c1"]);
+        let todo = f.todo;
+        copy(&mut f, todo, "b1", "P");
+        refresh(&mut f);
+        let dir = f.doc_dir.clone();
+        let items = ["a1", "b1", "24/05/09 c1"].map(|i| item("P", i));
+        let added = add_to_todo(&mut f.map, &dir, &items).unwrap();
+        assert_eq!(added.len(), 2);
+        assert_eq!(f.map.children(todo)[..2], added[..]);
+        assert_eq!(todo_texts(&f), ["a1 (P)", "24/05/09 c1 (P)", "b1 (P)"]);
+        assert!(paths::same_file(&f.map.link_file(added[0]).unwrap(), &page_file(&dir, "P")));
+        // It is listed once: no longer in Past Due.
+        let past_due = f.map.find_child_by_text(todo, PAST_DUE_NODE_NAME).unwrap();
+        assert!(f.texts(past_due).is_empty());
+        assert_eq!(add_to_todo(&mut MindMap::new("root"), &dir, &items), Err("ToDo node is missing.".into()));
+    }
+
+    #[test]
+    fn a_new_task_is_the_first_of_todo() {
+        let mut f = Fixture::new();
+        let todo = f.todo;
+        f.add_child(todo, "old");
+        let n = new_task(&mut f.map, "call the bank").unwrap();
+        assert_eq!(f.texts(todo), ["call the bank", "old"]);
+        assert_eq!(f.map.link(n), None);
+        assert_eq!(new_task(&mut MindMap::new("root"), "x"), Err("ToDo node is missing.".into()));
+    }
+
+    #[test]
+    fn tasks_move_among_each_other_past_the_collections() {
+        let mut f = Fixture::new();
+        let todo = f.todo;
+        let [a, b, due, c, d] = ["a", "b", DUE_TODAY_NODE_NAME, "c", "d"].map(|t| f.add_child(todo, t));
+        let moved = |nodes: &[NodeId], to: MoveTo| {
+            let mut map = f.map.clone();
+            move_tasks(&mut map, nodes, to);
+            map.child_texts(todo).join(" ")
+        };
+        assert_eq!(moved(&[c], MoveTo::Up), "a c Due Today b d");
+        assert_eq!(moved(&[b], MoveTo::Down), "a c Due Today b d");
+        assert_eq!(moved(&[a], MoveTo::Up), "a b Due Today c d");
+        // A block moves as one, and stops at the end together.
+        assert_eq!(moved(&[c, d], MoveTo::Up), "a c Due Today d b");
+        assert_eq!(moved(&[c, d], MoveTo::Down), "a b Due Today c d");
+        assert_eq!(moved(&[a, c], MoveTo::Down), "b a Due Today d c");
+        assert_eq!(moved(&[d, b], MoveTo::Top), "b d a Due Today c");
+        assert_eq!(moved(&[d], MoveTo::Before(b)), "a d Due Today b c");
+        assert_eq!(moved(&[a], MoveTo::After(c)), "b c Due Today a d");
+        // Onto itself, or a node that is no task: nothing.
+        assert_eq!(moved(&[a, b], MoveTo::After(b)), "a b Due Today c d");
+        assert_eq!(moved(&[a], MoveTo::After(due)), "a b Due Today c d");
+    }
+
+    #[test]
+    fn a_page_is_shown_at_its_own_node() {
+        let mut f = Fixture::new();
+        let todo = f.todo;
+        copy(&mut f, todo, "step A", "P");
+        let in_todo = f.add_page_node(todo, "P");
+        let dir = f.doc_dir.clone();
+        f.write_page("P", "");
+        assert_eq!(page_node(&f.map, &dir, "P"), Some(in_todo));
+        let node = page(&mut f, "P", &["step A"]);
+        assert_eq!(page_node(&f.map, &dir, "P"), Some(node));
+        assert_eq!(page_node(&f.map, &dir, "Q"), None);
+    }
+
+    #[test]
+    fn the_children_of_a_page_node_are_not_its_own() {
+        let mut f = Fixture::new();
+        let node = page(&mut f, "P", &["step A"]);
+        refresh(&mut f);
+        let todo = f.todo;
+        let a = f.add_child(todo, "a");
+        let dir = f.doc_dir.clone();
+        assert!(own_children(&f.map, a, Some(&dir)).is_empty());
+        f.add_child(a, "note");
+        assert_eq!(own_children(&f.map, a, Some(&dir)), [(0, "note".into())]);
+        assert_eq!(f.texts(node), ["step A"]);
+        assert!(own_children(&f.map, node, Some(&dir)).is_empty());
+        // Those of an item's copies in ToDo.
+        let copied = copy(&mut f, todo, "step A", "P");
+        let below = f.add_child(copied, "ask Bob");
+        f.add_child(below, "today");
+        assert_eq!(
+            children_of_copies(&f.map, &dir, &item("P", "step A")),
+            [(0, "ask Bob".into()), (1, "today".into())]
+        );
+        assert!(children_of_copies(&f.map, &dir, &item("P", "step B")).is_empty());
+    }
+
+    #[test]
+    fn a_task_knows_the_page_it_belongs_to() {
+        let mut f = Fixture::new();
+        let node = page(&mut f, "P", &["step A"]);
+        let todo = f.todo;
+        copy(&mut f, todo, "step A", "P");
+        let whole = f.add_child(todo, "P");
+        let link = format!("#{}", f.map.freeplane_id(node));
+        f.map.set_link(whole, Some(&link));
+        let outside = f.add_child(todo, "notes");
+        let file = f.dir.path().join("notes.md");
+        f.map.set_link_file(outside, &file);
+        f.add_child(todo, "call");
+        let list = todo_list(&f.map, Some(&f.doc_dir)).unwrap();
+        let pages: Vec<Option<&str>> = list[2].tasks.iter().map(|t| t.page.as_deref()).collect();
+        assert_eq!(pages, [Some("P"), Some("P"), None, None]);
+    }
+
+    #[test]
+    fn the_notes_of_an_item_are_listed_below_it() {
+        let notes = ["  * ask Bob", "", "    - by phone", "\tcall", "  later"].map(String::from).to_vec();
+        let pages = [PageSteps { page: "P".into(), items: vec![Step { text: "step A".into(), notes }] }];
+        let list = page_list(&MindMap::new("root"), None, &pages);
+        let below = [(0, "ask Bob"), (1, "by phone"), (1, "call"), (0, "later")].map(|(d, t)| (d, t.to_string()));
+        assert_eq!(list[0].tasks[0].children, below);
+    }
+
+    #[test]
+    fn dates_are_read_and_put_in_front() {
+        assert_eq!(parse_date(" 24/06/01 "), NaiveDate::from_ymd_opt(2024, 6, 1));
+        for bad in ["24/13/01", "24/02/30", "24/6/1", "tomorrow", "24/06/01 x", ""] {
+            assert_eq!(parse_date(bad), None, "{bad}");
+        }
+        let june = parse_date("24/06/01");
+        assert_eq!(with_date("24/05/09 pay", june), "24/06/01 pay");
+        assert_eq!(with_date("pay", june), "24/06/01 pay");
+        assert_eq!(with_date("24/05/09 pay", None), "pay");
+        assert_eq!(with_date("24/13/40 pay", june), "24/06/01 24/13/40 pay");
+    }
+}

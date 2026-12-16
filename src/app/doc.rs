@@ -9,6 +9,7 @@
 use super::layout::{self, MapLayout};
 use super::view;
 use crate::mindmap::{MindMap, NodeId};
+use crate::pkm::steps::PageEdit;
 use crate::pkm::{self, commands, filter::Filter};
 use iced::{Rectangle, Size};
 use std::borrow::Cow;
@@ -82,6 +83,13 @@ struct Selected {
     map: MindMap,
     selection: Vec<NodeId>,
     focus: NodeId,
+    /// What is to be changed in pages when going to it.
+    pages: Vec<PageEdit>,
+}
+
+/// The changes of pages that take `made` back.
+fn inverses(made: &[PageEdit]) -> Vec<PageEdit> {
+    made.iter().rev().map(PageEdit::inverse).collect()
 }
 
 impl Doc {
@@ -202,7 +210,7 @@ impl Doc {
 
     fn push_undo(&mut self, map: MindMap) {
         self.serial += 1;
-        let state = Selected { map, selection: self.selection.clone(), focus: self.focus };
+        let state = Selected { map, selection: self.selection.clone(), focus: self.focus, pages: Vec::new() };
         let checkpoint =
             Checkpoint { serial: self.serial, state, dirty: self.dirty, edited: self.edited_since_refresh };
         self.undo.push_back(checkpoint);
@@ -212,11 +220,13 @@ impl Doc {
     }
 
     /// Makes `state` current, returning the current map with its selection.
+    /// The map is unsaved then, unless it is the same.
     fn restore(&mut self, state: Selected) -> Selected {
+        self.dirty |= state.map.version() != self.map.version();
         let map = self.replace_map(state.map);
         let selection = std::mem::replace(&mut self.selection, state.selection);
         let focus = std::mem::replace(&mut self.focus, state.focus);
-        Selected { map, selection, focus }
+        Selected { map, selection, focus, pages: Vec::new() }
     }
 
     /// Makes `map` (an earlier or later copy) the current map and returns the
@@ -233,6 +243,19 @@ impl Doc {
     pub(super) fn change<T>(&mut self, change: impl FnOnce(&mut MindMap) -> T) -> T {
         self.checkpoint();
         change(&mut self.map)
+    }
+
+    /// Makes a change of the map that goes with changes just made in pages, as
+    /// one undo step. The map is unsaved only if the change did something.
+    pub(super) fn change_with_pages<T>(&mut self, made: Vec<PageEdit>, change: impl FnOnce(&mut MindMap) -> T) -> T {
+        let (dirty, version) = (self.dirty, self.map.version());
+        self.checkpoint();
+        if let Some(step) = self.undo.back_mut() {
+            step.state.pages = inverses(&made);
+        }
+        let result = change(&mut self.map);
+        self.dirty = dirty || self.map.version() != version;
+        result
     }
 
     /// Makes a change, recorded for undo only when `recorded` says so (given
@@ -355,28 +378,47 @@ impl Doc {
         self.selection = kept;
     }
 
-    /// Goes back to the map before the last change, with the selection it had.
-    pub(super) fn undo(&mut self) {
+    /// What the next undo is to change in pages, before `undo_with`.
+    pub(super) fn undo_pages(&self) -> Vec<PageEdit> {
+        self.undo.back().map_or_else(Vec::new, |c| c.state.pages.clone())
+    }
+
+    /// What the next redo is to change in pages, before `redo_with`.
+    pub(super) fn redo_pages(&self) -> Vec<PageEdit> {
+        self.redo.last().map_or_else(Vec::new, |r| r.pages.clone())
+    }
+
+    /// Goes back to the map before the last change, with the selection it
+    /// had; `made` is what was changed in pages for it.
+    pub(super) fn undo_with(&mut self, made: Vec<PageEdit>) {
         if let Some(prev) = self.undo.pop_back() {
             let current = self.restore(prev.state);
-            self.redo.push(current);
-            self.dirty = true;
+            self.redo.push(Selected { pages: inverses(&made), ..current });
         }
     }
 
     /// Goes forward to the map after the change undone last, with the
-    /// selection it had.
-    pub(super) fn redo(&mut self) {
+    /// selection it had; `made` is what was changed in pages for it.
+    pub(super) fn redo_with(&mut self, made: Vec<PageEdit>) {
         if let Some(next) = self.redo.pop() {
-            let current = self.restore(next);
+            let dirty = self.dirty;
+            let state = Selected { pages: inverses(&made), ..self.restore(next) };
             self.serial += 1;
-            let checkpoint = Checkpoint { serial: self.serial, state: current, dirty: true, edited: true };
-            self.undo.push_back(checkpoint);
+            self.undo.push_back(Checkpoint { serial: self.serial, state, dirty, edited: true });
             if self.undo.len() > UNDO_LIMIT {
                 self.undo.pop_front();
             }
-            self.dirty = true;
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn undo(&mut self) {
+        self.undo_with(Vec::new());
+    }
+
+    #[cfg(test)]
+    pub(super) fn redo(&mut self) {
+        self.redo_with(Vec::new());
     }
 
     // --- Selection ---
@@ -787,6 +829,7 @@ mod tests {
         assert_eq!(doc.redo.len(), redo_len);
     }
     use super::*;
+    use crate::pkm::steps::PageChange;
 
     fn doc() -> Doc {
         Doc::new(MindMap::new("root"), 1)
@@ -883,6 +926,49 @@ mod tests {
         let refreshed = doc.map.children(root)[1];
         doc.redo();
         assert_ne!(doc.map.children(root)[1], refreshed);
+    }
+
+    fn edit(change: PageChange) -> PageEdit {
+        PageEdit { file: "docs/P.md".into(), changes: vec![change] }
+    }
+
+    #[test]
+    fn steps_carry_the_changes_of_pages_both_ways() {
+        let mut doc = doc();
+        let root = doc.map.root();
+        let there = edit(PageChange::replace("a", "b"));
+        doc.change_with_pages(vec![there.clone()], |map| map.add_child(root, "b"));
+        assert_eq!(doc.redo_pages(), vec![]);
+        // Undo asks for the opposite, and what was made of it is redone.
+        let back = edit(PageChange::replace("b", "a"));
+        assert_eq!(doc.undo_pages(), vec![back.clone()]);
+        doc.undo_with(vec![back.clone()]);
+        assert!(doc.map.child_texts(root).is_empty());
+        assert_eq!((doc.undo_pages(), doc.redo_pages()), (vec![], vec![there.clone()]));
+        doc.redo_with(vec![there]);
+        assert_eq!(doc.map.child_texts(root), vec!["b"]);
+        assert_eq!(doc.undo_pages(), vec![back]);
+        // A page that couldn't take the change back isn't changed by redo either.
+        doc.undo_with(vec![]);
+        assert_eq!(doc.redo_pages(), vec![]);
+    }
+
+    #[test]
+    fn a_step_of_pages_alone_leaves_the_map_saved() {
+        let mut doc = doc();
+        let change = edit(PageChange::remove("a"));
+        doc.change_with_pages(vec![change.clone()], |_| ());
+        assert!(!doc.dirty);
+        // It is a step all the same, and the search index is to be updated.
+        assert!(doc.edited_since_refresh);
+        assert_eq!(doc.undo_pages(), vec![change.inverse()]);
+        doc.undo_with(vec![change.inverse()]);
+        assert!(!doc.dirty);
+        doc.redo_with(vec![change]);
+        assert!(!doc.dirty);
+        let root = doc.map.root();
+        doc.change_with_pages(vec![], |map| map.add_child(root, "a"));
+        assert!(doc.dirty);
     }
 
     #[test]

@@ -59,11 +59,13 @@ impl App {
         }
         self.doc = Some(doc);
         self.search = SearchPanel::default();
+        self.tasks = self.tasks.for_new_map();
         self.relayout();
-        match view {
+        let scrolled = match view {
             Some(view) => self.scroll_to(Vector::new(view.scroll.0.max(0.0), view.scroll.1.max(0.0))),
             None => self.center_on_focus(),
-        }
+        };
+        if self.tasks.shown { self.read_pages() } else { scrolled }
     }
 
     /// How the open map is shown, if it has a file to be remembered by.

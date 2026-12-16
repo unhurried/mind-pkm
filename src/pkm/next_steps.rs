@@ -13,8 +13,9 @@
 //! [`snapshot`] copies what is needed from the map, [`compute`] reads the pages
 //! (on a background thread) and [`apply`] makes the changes to the map.
 
+use super::steps::{self, Step};
 use super::{
-    DUE_TODAY_NODE_NAME, DocType, PAST_DUE_NODE_NAME, TODO_NODE_NAME, doc_type_of, page_file, page_name_of,
+    DUE_TODAY_NODE_NAME, DocType, PAST_DUE_NODE_NAME, TODO_NODE_NAME, doc_type_of, filter, page_file, page_name_of,
     todo_item_text,
 };
 use crate::markdown::page::read_page;
@@ -25,26 +26,48 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-const NEXT_STEPS_HEADING: &str = "### Next Steps";
 const MAX_NEXT_STEPS: usize = 3;
-// "* " / "- " plus at least 2 more characters, so "* x" isn't a list item.
-const MIN_LIST_ITEM_LENGTH: usize = 3;
+
+/// The Next Steps of a page: all of its items.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageSteps {
+    pub page: String,
+    pub items: Vec<Step>,
+}
+
+#[derive(Debug, Clone)]
+struct LinkedNode {
+    id: NodeId,
+    text: String,
+    file: PathBuf,
+    /// Below a node named `archive`.
+    archived: bool,
+    /// Below root > ToDo.
+    in_todo: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     doc_dir: PathBuf,
-    /// Every node of the map with a linked file: (node, text, linked file).
-    nodes: Vec<(NodeId, String, PathBuf)>,
+    /// Every node of the map with a linked file.
+    nodes: Vec<LinkedNode>,
     /// The direct children of root > ToDo: (node, text, directly linked file).
     todo_items: Vec<(NodeId, String, Option<PathBuf>)>,
+    /// How many times the application had changed pages when it was taken.
+    pub page_edits: u64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Update {
     doc_dir: PathBuf,
+    /// As in the snapshot: one made since makes the update outdated.
+    pub page_edits: u64,
     /// Page nodes (with their text when read) and their first Next Steps items.
     next_steps: Vec<(NodeId, String, Vec<String>)>,
     stale_todo_items: Vec<NodeId>,
+    /// The pages with Next Steps that are not only linked from an archive,
+    /// in the order of the map (those linked from ToDo alone last).
+    pub pages: Vec<PageSteps>,
     due_today: Vec<DueItem>,
     past_due: Vec<DueItem>,
 }
@@ -57,64 +80,64 @@ struct DueItem {
 }
 
 pub fn snapshot(map: &MindMap, doc_dir: &Path) -> Snapshot {
-    let nodes = map
-        .preorder(map.root())
-        .into_iter()
-        .filter_map(|n| super::linked_file(map, n).map(|f| (n, map.text(n), f)))
-        .collect();
-    let todo_items = map
-        .find_child_by_text(map.root(), TODO_NODE_NAME)
+    let todo = map.find_child_by_text(map.root(), TODO_NODE_NAME);
+    let node = |id: NodeId| {
+        let file = super::linked_file(map, id)?;
+        let archived = std::iter::once(id).chain(map.ancestors(id)).any(|n| filter::is_archive(map, n));
+        let in_todo = todo.is_some_and(|t| map.is_ancestor(t, id));
+        Some(LinkedNode { id, text: map.text(id), file, archived, in_todo })
+    };
+    let nodes = map.preorder(map.root()).into_iter().filter_map(node).collect();
+    let todo_items = todo
         .map(|todo| map.children(todo).into_iter().map(|c| (c, map.text(c), map.link_file(c))).collect())
         .unwrap_or_default();
-    Snapshot { doc_dir: doc_dir.to_path_buf(), nodes, todo_items }
+    Snapshot { doc_dir: doc_dir.to_path_buf(), nodes, todo_items, page_edits: 0 }
 }
 
-/// Every list item under the page's Next Steps heading, without the list
-/// marker. None when the file can't be read, so one broken link doesn't
-/// interrupt the scan of the rest of the map.
-pub fn read_next_step_items(page_file: &Path) -> Option<Vec<String>> {
-    let text = read_page(page_file).ok()?;
-    let lines: Vec<&str> = text.lines().collect();
-    let Some(start) = lines.iter().position(|l| *l == NEXT_STEPS_HEADING) else {
-        return Some(Vec::new());
-    };
-    Some(
-        lines[start + 1..]
-            .iter()
-            .take_while(|l| !l.starts_with('#'))
-            .filter(|l| is_list_item(l))
-            .map(|l| l[2..].to_string())
-            .collect(),
-    )
-}
-
-fn is_list_item(line: &str) -> bool {
-    (line.starts_with("* ") || line.starts_with("- ")) && line.encode_utf16().count() > MIN_LIST_ITEM_LENGTH
+/// The page's Next Steps items. None when the file can't be read, so one
+/// broken link doesn't interrupt the scan of the rest of the map.
+pub fn read_next_step_items(page_file: &Path) -> Option<Vec<Step>> {
+    Some(steps::read(&read_page(page_file).ok()?))
 }
 
 /// Reads the pages; runs off the UI thread.
 pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
     let dir = &snapshot.doc_dir;
     // Every page is read once, whether page nodes or ToDo items (or both) refer to it.
-    let mut items_by_file: HashMap<String, Option<Vec<String>>> = HashMap::new();
-    let mut items_of = |file: &Path| -> Option<Vec<String>> {
+    let mut items_by_file: HashMap<String, Option<Vec<Step>>> = HashMap::new();
+    let mut items_of = |file: &Path| -> Option<Vec<Step>> {
         items_by_file
             .entry(paths::key(file))
             .or_insert_with(|| read_next_step_items(&paths::resolve_inside(file, dir).ok()?))
             .clone()
     };
 
-    let mut update = Update { doc_dir: dir.clone(), ..Update::default() };
+    let mut update = Update { doc_dir: dir.clone(), page_edits: snapshot.page_edits, ..Update::default() };
     let mut pages: Vec<String> = Vec::new();
-    for (node, text, linked) in &snapshot.nodes {
-        if doc_type_of(text, linked, dir) != Some(DocType::Page) {
+    // Those listed, outside ToDo and only there.
+    let mut listed: [Vec<String>; 2] = Default::default();
+    for LinkedNode { id, text, file, archived, in_todo } in &snapshot.nodes {
+        if doc_type_of(text, file, dir) != Some(DocType::Page) {
             continue;
         }
         if let Some(items) = items_of(&page_file(dir, text)) {
-            update.next_steps.push((*node, text.clone(), items.into_iter().take(MAX_NEXT_STEPS).collect()));
+            let first = items.into_iter().map(|s| s.text).take(MAX_NEXT_STEPS).collect();
+            update.next_steps.push((*id, text.clone(), first));
             if !pages.contains(text) {
                 pages.push(text.clone());
             }
+            let listed = &mut listed[usize::from(*in_todo)];
+            if !archived && !listed.contains(text) {
+                listed.push(text.clone());
+            }
+        }
+    }
+
+    let [outside, in_todo] = &listed;
+    for page in outside.iter().chain(in_todo.iter().filter(|p| !outside.contains(p))) {
+        let items = items_of(&page_file(dir, page)).unwrap_or_default();
+        if !items.is_empty() {
+            update.pages.push(PageSteps { page: page.clone(), items });
         }
     }
 
@@ -126,7 +149,7 @@ pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
         }
         let stale = match items_of(linked) {
             None => true,
-            Some(items) => !items.iter().any(|i| todo_item_text(i, &page) == *text),
+            Some(items) => !items.iter().any(|i| todo_item_text(&i.text, &page) == *text),
         };
         if stale {
             update.stale_todo_items.push(*node);
@@ -134,7 +157,7 @@ pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
     }
 
     for page in pages {
-        for item in items_of(&page_file(dir, &page)).unwrap_or_default() {
+        for Step { text: item, .. } in items_of(&page_file(dir, &page)).unwrap_or_default() {
             let Some(due) = super::due_date_of(&item) else { continue };
             let entry = DueItem { page: page.clone(), item, due };
             if due == today {

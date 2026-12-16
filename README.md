@@ -11,7 +11,7 @@ It reads and writes the same files as the add-on: your Freeplane `.mm` map and t
 - **Page Editor**: A built-in Markdown editor in the style of Typora - the page rendered block by block and edited in that form, with the Markdown of only the inline element at the cursor shown; tables, images, math, Mermaid diagrams, HTML/PDF export - see [Page Editor](#page-editor) below
 - **Full-Text Document Search**: Indexed keyword search across your Markdown, PDF and Office document files, with Japanese morphological analysis - see [Full-Text Document Search](#full-text-document-search) below
 - **Mind Map Search and Filtering**: Filter mind map nodes by conditions
-- **Task Management**: Reflect tasks written in Markdown files into the mind map; ToDo items whose task has been removed from its page are dropped automatically; Next Steps items starting with a `yy/MM/dd` due date of today or earlier are collected under ToDo > Due Today / Past Due unless already in ToDo
+- **Task Management**: Reflect tasks written in Markdown files into the mind map; ToDo items whose task has been removed from its page are dropped automatically; Next Steps items starting with a `yy/MM/dd` due date of today or earlier are collected under ToDo > Due Today / Past Due unless already in ToDo. A view of their own lists the tasks to complete, reword, date and order them - see [Tasks View](#tasks-view) below
 
 ## Installation
 
@@ -60,7 +60,7 @@ The conventions are those of the add-on, unchanged:
 
 - The document directory is read from the map: `root > config > docDirPath > <path>` (an absolute path, or a path relative to the map file, such as `docs`).
 - **Page node**: a node whose text is `<name>` and which links `<docDir>/<name>.md`. **Directory node**: links the directory `<docDir>/<name>/`. A page's attachments live in `<docDir>/<name>.assets/`. Pages are UTF-8 with a BOM.
-- `root > ToDo` holds the task list. Anything under a node named `archive` is hidden by the default filter. Dates are written `yy/MM/dd`.
+- `root > ToDo` holds the task list, shown in the [Tasks view](#tasks-view). It and anything under a node named `archive` are hidden on the map by the default filter. Dates are written `yy/MM/dd`.
 - The map grows to the right only: every child of the root is shown on the right of it (a node Freeplane placed on the left included), and nodes added, pasted or moved under the root get `POSITION` "right", so Freeplane shows them on the right too.
 - Links are written the way Freeplane writes them (relative to the map file), and anything in the map this application doesn't use itself - styles, attributes, rich text, hooks - is kept as it is when the map is saved.
 - Supplementary Unicode characters (such as emoji) are saved as UTF-8, so ordinary XML parsers can read them. Existing maps with Freeplane-style surrogate-pair character references can still be opened and are normalized on save. Some Freeplane versions write those nonstandard references again when they save a map.
@@ -101,9 +101,9 @@ The PKM menu holds the commands of the former add-on, with the same function key
 - **Open**: opens the selected page nodes' `.md` files in the built-in editor (see [Page Editor](#page-editor)) and directory nodes' directories in Explorer.
 - **Edit**: renames a page (its `.md` file, its `.assets` directory, the references inside the page and the ToDo items copied from it) or a directory along with the node; any other node just gets its text edited. Pages open in the editor are saved first and stay open under their new name.
 - **Fold / Unfold One Level**: folds the deepest unfolded level / unfolds the shallowest folded level under the selected node.
-- **Filter**: `a` shows all nodes, `t` the ToDo list, `d` the items due today or overdue, any other text the nodes containing it (case-insensitive); an empty command hides archived nodes (the default). Cancel keeps the current filter.
+- **Filter**: `a` shows all nodes, `t` the ToDo list, `d` the items due today or overdue, any other text the nodes containing it (case-insensitive); an empty command hides archived nodes and `root > ToDo` (the default). Cancel keeps the current filter.
 - **Toggle Checkmark**: toggles Freeplane's checkmark icon.
-- **Add to ToDo**: copies the selected items (children of page nodes) to the top of `root > ToDo` as `<item> (<page>)`, linked to the page.
+- **Add to ToDo**: copies the selected items (children of page nodes) to the top of `root > ToDo` as `<item> (<page>)`, linked to the page. The selection stays; the status bar tells how many were added.
 - **New Page**: creates `<docDir>/<text>.md` from the page template and the page's `.assets` directory, links the node to it and opens the page in the editor. The built-in template can be replaced by a `template.md` in `%APPDATA%\mind-pkm\` (`${page_assets_name}` and `${today}` are substituted). Settings left in `%APPDATA%\freeplane-pkm\` by versions under the former name are still read.
 - **New Directory**: creates `<docDir>/<text>/`, links the node to it and opens it.
 - **Delete**: deletes the selected nodes, after one confirmation listing them all, and moves the files of page and directory nodes to the Recycle Bin (where they can be restored from); any other node is deleted without touching files. A page or directory whose files can't be moved there keeps its node. It never touches the document directory itself or anything outside it. Open editors of deleted pages are saved first and close.
@@ -117,6 +117,44 @@ The PKM menu holds the commands of the former add-on, with the same function key
 Page and directory names can't be empty, `.` or `..`, contain control characters or `\ / : * ? " < > |`, or be Windows device names (`CON`, `AUX`, `NUL`, `COM1`, ...); directory names can't end with a dot or a space either.
 
 With several nodes selected, Open, Delete and Add to ToDo act on all of them (Delete asks once, listing every target, unless Ctrl is held), Toggle Checkmark, Fold/Unfold, New Page and New Directory run on each, and Edit and Add Assets ask for a single node to be selected.
+
+## Tasks View
+
+The tabs at the right end of the menu bar (or View → Map / Tasks, or Ctrl+T) switch the window between the map and the tasks. Saving, undo, the search panel and the dialogs are the same in both; the view last shown comes back on the next start. The tasks are in two lists:
+
+- **ToDo**: what `root > ToDo` holds, in the sections Past Due, Due Today and ToDo.
+- **All Next Steps**: every item (not only the first three) under the `### Next Steps` heading of every page on the map outside `archive`, by page, with its notes: the lines indented below it. Items that are in ToDo are marked.
+
+The pages are read again whenever the view is opened, the window gets the keyboard back or a page is saved in the editor; F12 updates the search index as well.
+
+The Task menu, and the menu of a right-click on the tasks, hold:
+
+| Shortcut | Menu entry |
+| --- | --- |
+| Space | Complete |
+| Enter / F1 / Ctrl+O | Open Page |
+| | Show in Map |
+| Insert | New Task... |
+| F2 / Ctrl+E | Edit Task... |
+| Ctrl+D | Due Date... |
+| | Move to Top |
+| Ctrl+Up | Move Up |
+| Ctrl+Down | Move Down |
+| F8 | Add to ToDo |
+| F11 / Delete | Remove from ToDo |
+| | Fold All |
+| | Unfold All |
+
+- **Complete** (also a click on the check box): deletes the task's line from its page's Next Steps and the task from the lists and the map. Notes below the line are shown first and deleted with it after Yes. A task without a page is deleted from ToDo only.
+- **Open Page** (also a double-click on the task or a click on the page's name), **Show in Map**: opens the task's page; switches to the map with the page's node selected.
+- **New Task**: in ToDo, a task without a page at the top; in All Next Steps, the first item of the page of the selected task, or of the page whose heading was right-clicked.
+- **Edit Task**, **Due Date**: change the text, or the `yy/MM/dd` date in front of it, in the page and on the map. An empty date removes it.
+- **Move** (also dragging): orders the section ToDo, which is the order of the nodes on the map.
+- **Add to ToDo**, **Remove from ToDo**: put tasks of pages at the top of ToDo; take tasks out of it, leaving their pages as they are.
+
+Ctrl+Click and Shift+Click select several tasks; Up, Down, Home and End move the selection, with Shift extending it.
+
+Changes to a page are saved at once, unlike those to the map, and touch nothing but the lines of the task. Ctrl+Z takes back either in one step: a completed task returns to its place in the page and in ToDo, also when the page was edited elsewhere meanwhile. Unsaved changes in an editor window of the page are saved first.
 
 ## Editing the Map
 
@@ -266,15 +304,15 @@ See the [editing and compatibility guide](docs/editing-and-compatibility.md) for
 - `src/xml.rs`, `src/mindmap.rs` - reading/writing `.mm` files without losing anything
 - `src/error_log.rs` - the error log next to the exe (panics, failure to start, failed index updates)
 - `src/paths.rs` - link URI <-> file path conversion, path comparison
-- `src/pkm/` - the PKM conventions and commands (`commands.rs`), the Next Steps refresh (`next_steps.rs`), the filter (`filter.rs`)
+- `src/pkm/` - the PKM conventions and commands (`commands.rs`), the Next Steps refresh (`next_steps.rs`), Next Steps items in a page's text and their changes (`steps.rs`), the rows of the task lists (`tasks.rs`), the filter (`filter.rs`)
 - `src/search/` - the full-text index (tantivy + lindera), text extraction from PDF/Office files
 - `src/markdown/` - Markdown for the page editor without UI: blocks and inline content (pulldown-cmark), the editing rules, tables, find, word counts, HTML and PDF export
-- `src/app/` - the iced UI: state and messages (`mod.rs`), the open map and its undo history (`doc.rs`), commands (`command.rs`), keyboard (`keys.rs`), dialogs (`dialog.rs`), editing a node's text in the node (`node_edit.rs`), file handling (`file.rs`), scrolling (`viewport.rs`), drag and drop of nodes (`drag.rs`), rendering (`view.rs`), map layout (`layout.rs`), the search panel (`search_panel.rs`), the page editor's windows (`editor/`), timings (`profile.rs`) and the benchmark (`perf.rs`)
+- `src/app/` - the iced UI: state and messages (`mod.rs`), the open map and its undo history (`doc.rs`), commands (`command.rs`), keyboard (`keys.rs`), dialogs (`dialog.rs`), editing a node's text in the node (`node_edit.rs`), file handling (`file.rs`), scrolling (`viewport.rs`), drag and drop of nodes (`drag.rs`), rendering (`view.rs`), map layout (`layout.rs`), the Tasks view (`tasks/`), the search panel (`search_panel.rs`), the page editor's windows (`editor/`), timings (`profile.rs`) and the benchmark (`perf.rs`)
 - `src/lib.rs` - the library holding all of the above (`src/main.rs` only starts the application); `tests/` - property tests against it
 
 ### Specifications
 
-The application's behavior is specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec) in `openspec/specs/` - one `spec.md` per capability (`mindmap-file`, `mindmap-editing`, `application-shell`, `document-management`, `task-management`, `map-filter`, `document-search`, `page-editor`, `image-view`, `markdown-rendering`, `table-editing`, `image-insertion`, `page-export`), as requirements with scenarios. Behavior changes go through an OpenSpec change (`openspec/changes/`; in Claude Code: `/opsx:propose`, `/opsx:apply`, `/opsx:archive`).
+The application's behavior is specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec) in `openspec/specs/` - one `spec.md` per capability (`mindmap-file`, `mindmap-editing`, `application-shell`, `document-management`, `task-management`, `task-view`, `map-filter`, `document-search`, `page-editor`, `image-view`, `markdown-rendering`, `table-editing`, `image-insertion`, `page-export`), as requirements with scenarios. Behavior changes go through an OpenSpec change (`openspec/changes/`; in Claude Code: `/opsx:propose`, `/opsx:apply`, `/opsx:archive`).
 
 ```bash
 mise install                          # Node.js, the OpenSpec CLI and Rust (mise.toml)

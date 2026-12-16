@@ -71,7 +71,7 @@ Undo and Redo SHALL keep the map file chosen by the most recent successful Save 
 - **THEN** `Plan.mm` contains the redone edit and stays open under that name
 
 ### Requirement: Menus and shortcuts
-The map window's menu bar SHALL offer File, Edit, View, PKM and Help menus listing every command with its shortcut when one is assigned; in every window, the menu names SHALL be evenly spaced. The PKM commands SHALL keep the add-on's function-key assignments (F1 Open, F2 Edit, F3 Fold One Level, F4 Unfold One Level, F5 Filter, F6 Search, F7 Toggle Checkmark, F8 Add to ToDo, F9 New Page, F10 New Directory, F11 Delete, F12 Update Next Steps and Search Index).
+The map window's menu bar SHALL offer File, Edit, View, PKM, Task and Help menus listing every command with its shortcut when one is assigned; in every window, the menu names SHALL be evenly spaced. The PKM commands SHALL keep the add-on's function-key assignments (F1 Open, F2 Edit, F3 Fold One Level, F4 Unfold One Level, F5 Filter, F6 Search, F7 Toggle Checkmark, F8 Add to ToDo, F9 New Page, F10 New Directory, F11 Delete, F12 Update Next Steps and Search Index).
 
 #### Scenario: Even spacing
 - **WHEN** the menu bar of the map window or of an editor window is shown
@@ -125,6 +125,13 @@ The application SHALL keep its settings in `%APPDATA%\mind-pkm\`: the last opene
 #### Scenario: Editor theme kept
 - **WHEN** the dark theme is chosen in an editor window and the application is started again
 - **THEN** pages open in the dark theme
+
+### Requirement: View kept
+The settings SHALL also hold whether the map or the Tasks view was last shown, and with which list, and the next start SHALL show the same.
+
+#### Scenario: Tasks view kept
+- **WHEN** the application is closed with the list All Next Steps shown and started again
+- **THEN** the map opens in the Tasks view with that list
 
 ### Requirement: Arrow pointer
 The mouse pointer SHALL be the normal arrow everywhere in every window of the application - over the map and its nodes, the editor's text, buttons, menus, text boxes and open drop-down lists - and SHALL NOT change shape while dragging the map.

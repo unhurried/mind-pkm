@@ -212,6 +212,21 @@ fn a_node_added_under_a_page_node_is_warned_about() {
     assert_eq!(app.status.text(), "");
 }
 
+#[test]
+fn adding_to_todo_keeps_the_selection_and_tells_how_many() {
+    let mut f = Fixture::new();
+    let root = f.map.root();
+    f.write_page("P", "### Next Steps\n* aa\n* bb\n");
+    let page = f.add_page_node(root, "P");
+    let (a, b) = (f.add_child(page, "aa"), f.add_child(page, "bb"));
+    let mut app = app_with(f.map.clone());
+    app.doc.as_mut().unwrap().select(vec![b, a]);
+    press(&mut app, Named::F8);
+    assert_eq!(map(&app).child_texts(f.todo), vec!["bb (P)", "aa (P)"]);
+    assert_eq!(app.doc.as_ref().unwrap().selection(), &[b, a]);
+    assert_eq!(app.status.text(), "added to ToDo: 2");
+}
+
 fn edited_app() -> App {
     let mut app = app_with(MindMap::new("root"));
     press(&mut app, Named::Tab);
@@ -940,7 +955,10 @@ fn a_right_click_on_an_unselected_node_selects_only_it() {
     send(&mut app, MapMsg::RightPressedAt(iced::Point::new(120.0, 80.0)));
     send(&mut app, MapMsg::NodeRightClicked(c));
     assert_eq!(selection(&app), vec![c]);
-    assert_eq!(app.context_menu, Some(super::MapContextMenu { at: iced::Point::new(120.0, 80.0), on_node: true }));
+    assert_eq!(
+        app.context_menu,
+        Some(super::MapContextMenu { at: iced::Point::new(120.0, 80.0), of: super::MenuOf::Node })
+    );
     // Its command acts on the node.
     send(&mut app, MapMsg::Command(Command::NewChild));
     assert_eq!(app.context_menu, None);
@@ -967,7 +985,10 @@ fn a_right_click_on_empty_space_keeps_the_selection_and_esc_closes_the_menu() {
     send(&mut app, MapMsg::RightPressedAt(iced::Point::new(300.0, 200.0)));
     send(&mut app, MapMsg::MapRightClicked);
     assert_eq!(app.menu, None, "the menu bar's menu closes");
-    assert_eq!(app.context_menu, Some(super::MapContextMenu { at: iced::Point::new(300.0, 200.0), on_node: false }));
+    assert_eq!(
+        app.context_menu,
+        Some(super::MapContextMenu { at: iced::Point::new(300.0, 200.0), of: super::MenuOf::Map })
+    );
     assert_eq!(selection(&app), vec![a, b]);
     // Keys do nothing while it is open; Esc only closes it.
     press(&mut app, Named::Delete);
