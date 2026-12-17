@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.42.0](https://github.com/unhurried/mind-pkm/compare/v0.41.0...v0.42.0) (2026-12-17)
+
+### Features
+
+* feat(tasks): add a Tasks view to complete, edit, date and order tasks ([b50dacf](https://github.com/unhurried/mind-pkm/commit/b50dacf))
+
 ## [0.41.0](https://github.com/unhurried/mind-pkm/compare/v0.40.0...v0.41.0) (2026-12-15)
 
 ### Features
