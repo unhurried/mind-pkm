@@ -7,6 +7,7 @@
 //! ([`PageChange`]), so that it can be taken back - also in a page edited
 //! elsewhere meanwhile.
 
+use super::front;
 use crate::markdown::page::{self, strip_bom};
 use crate::paths;
 use std::ops::Range;
@@ -35,6 +36,8 @@ pub enum PageChange {
     Inserted(Lines),
     /// The item's text was changed.
     Replaced { from: String, to: String },
+    /// A key of the page's front matter was set (None: not there, or removed).
+    Front { key: String, from: Option<String>, to: Option<String> },
 }
 
 /// Changes of one page, in the order they are made.
@@ -71,6 +74,8 @@ pub enum CannotChange {
     NoItem,
     /// The page has no Next Steps heading.
     NoHeading,
+    /// The front matter doesn't have the value it had when the change was made.
+    Front,
 }
 
 /// The Next Steps items of a page's text; none without the heading.
@@ -223,6 +228,11 @@ impl PageChange {
         PageChange::Replaced { from: from.into(), to: to.into() }
     }
 
+    /// Setting `key` in the front matter from the value `from` it has to `to`.
+    pub fn front(key: &str, from: Option<&str>, to: Option<&str>) -> PageChange {
+        PageChange::Front { key: key.into(), from: from.map(Into::into), to: to.map(Into::into) }
+    }
+
     /// Putting a new item above the first one of `text`, with its marker.
     pub fn insert_first(text: &str, item: &str) -> Result<PageChange, CannotChange> {
         let section = Section::of(text).ok_or(CannotChange::NoHeading)?;
@@ -238,6 +248,7 @@ impl PageChange {
             PageChange::Removed(lines) => PageChange::Inserted(lines),
             PageChange::Inserted(lines) => PageChange::Removed(lines),
             PageChange::Replaced { from, to } => PageChange::Replaced { from: to, to: from },
+            PageChange::Front { key, from, to } => PageChange::Front { key, from: to, to: from },
         }
     }
 
@@ -246,11 +257,20 @@ impl PageChange {
         match self {
             PageChange::Removed(lines) | PageChange::Inserted(lines) => &lines.item,
             PageChange::Replaced { from, .. } => from,
+            PageChange::Front { key, .. } => key,
         }
     }
 
     /// Makes the change in `text`: the new text, and the change as it was made there.
     pub fn apply(&self, text: &str) -> Result<(String, PageChange), CannotChange> {
+        if let PageChange::Front { key, from, to } = self {
+            let current = front::get(text, key);
+            // What is there already is as good as what is wanted.
+            if current != *from && current != *to {
+                return Err(CannotChange::Front);
+            }
+            return Ok((front::set(text, key, to.as_deref()), self.clone()));
+        }
         let section = Section::of(text).ok_or(CannotChange::NoHeading)?;
         match self {
             PageChange::Removed(Lines { item, .. }) => {
@@ -282,6 +302,7 @@ impl PageChange {
                 let place = section.items[index].text.clone();
                 Ok((format!("{}{to}{}", &text[..place.start], &text[place.end..]), self.clone()))
             }
+            PageChange::Front { .. } => unreachable!("made above"),
         }
     }
 }
@@ -309,6 +330,7 @@ pub fn change_page(
         let (changed, done) = change.apply(&text).map_err(|e| match e {
             CannotChange::NoItem => format!("{name} no longer lists the task: {}", change.item()),
             CannotChange::NoHeading => format!("{name} has no Next Steps heading for the task: {}", change.item()),
+            CannotChange::Front => format!("{name} has another {} than the task had.", change.item()),
         })?;
         text = changed;
         made.push(done);
@@ -382,6 +404,25 @@ mod tests {
         assert_eq!(apply(&done.inverse(), &changed).0, text);
         let (changed, _) = apply(&PageChange::replace("step B", "last"), text);
         assert_eq!(changed, "### Next Steps\r\n- step A\r\n  note\r\n* last");
+    }
+
+    #[test]
+    fn front_matter_changes_are_made_and_taken_back() {
+        let text = "---\r\nstatus: open\r\n---\r\n[assets](P.assets)\r\n";
+        let done = PageChange::front("status", Some("open"), Some("done"));
+        let (changed, made) = apply(&done, text);
+        assert_eq!(changed, "---\r\nstatus: done\r\n---\r\n[assets](P.assets)\r\n");
+        let (back, _) = apply(&made.inverse(), &changed);
+        assert_eq!(back, text);
+        // A key that was not there goes in, and out again.
+        let date = PageChange::front("done", None, Some("26/12/25"));
+        let (changed, made) = apply(&date, text);
+        assert_eq!(changed, "---\r\nstatus: open\r\ndone: 26/12/25\r\n---\r\n[assets](P.assets)\r\n");
+        assert_eq!(apply(&made.inverse(), &changed).0, text);
+        // Another value than it had stops the change; the same as wanted is no problem.
+        assert_eq!(done.apply("---\nstatus: cancelled\n---\n"), Err(CannotChange::Front));
+        assert_eq!(apply(&done, "---\nstatus: done\n---\n").0, "---\nstatus: done\n---\n");
+        assert_eq!(done.apply("text"), Err(CannotChange::Front));
     }
 
     #[test]

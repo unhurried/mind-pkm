@@ -6,8 +6,9 @@
 //! Today and Past Due, and among the children of the page's node. The page's
 //! line is the original (see `steps`), so a change is made there first.
 
-use super::next_steps::PageSteps;
+use super::next_steps::{PageSteps, TaskPage};
 use super::steps::Step;
+use super::taskpage::Status;
 use super::{
     DATE_FORMAT, DUE_TODAY_NODE_NAME, DocType, PAST_DUE_NODE_NAME, TODO_NODE_NAME, doc_type, due_date_of, linked_file,
     page_file, page_name_of, todo_item_suffix, todo_item_text,
@@ -15,7 +16,7 @@ use super::{
 use crate::mindmap::{ICON_CHECKMARK, MindMap, NodeId};
 use crate::paths;
 use chrono::NaiveDate;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// The length of a date at the start of a task, `yy/MM/dd`.
@@ -35,6 +36,8 @@ pub enum TaskId {
     Node(NodeId),
     /// An item of a page, in the list of all Next Steps.
     Item(PageItem),
+    /// A task page, by its name, outside root > ToDo.
+    Page(String),
 }
 
 /// What a section of a list is headed with.
@@ -44,6 +47,8 @@ pub enum Heading {
     DueToday,
     ToDo,
     Page(String),
+    /// The task pages that are below no page.
+    Others,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +77,16 @@ pub struct Task {
     /// The texts of the nodes below it, or of the item's notes, with their
     /// depth (from 0).
     pub children: Vec<(usize, String)>,
+    /// Set when it is a task page: the page `page` is the task itself.
+    pub task_page: Option<TaskPageRef>,
+}
+
+/// What a task that is a page knows of itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskPageRef {
+    pub status: Status,
+    /// The page its node is below.
+    pub parent: Option<String>,
 }
 
 /// Where tasks of root > ToDo are moved to among each other.
@@ -91,22 +106,52 @@ const NO_TODO_NODE: &str = "ToDo node is missing.";
 
 impl Task {
     /// The task of a node below root > ToDo.
-    fn of_node(map: &MindMap, id: NodeId, doc_dir: Option<&Path>, in_todo: bool) -> Task {
+    fn of_node(map: &MindMap, id: NodeId, doc_dir: Option<&Path>, in_todo: bool, pages: &TaskPages) -> Task {
         let origin = doc_dir.and_then(|d| origin_of(map, id, d));
         let text = map.text(id);
-        let (due, text) = split_date(origin.as_ref().map_or(&text, |o| &o.item));
+        let page = origin.as_ref().map(|o| o.page.clone()).or_else(|| page_linked(map, id, doc_dir?));
+        // A task page put into ToDo: its date and state are the page's.
+        let task_page = origin.is_none().then(|| page.as_ref().and_then(|p| pages.get(p.as_str()))).flatten();
+        let (due, text) = match task_page {
+            Some(tp) => (tp.state.due.clone(), text),
+            None => split_date(origin.as_ref().map_or(&text, |o| &o.item)),
+        };
         Task {
             id: TaskId::Node(id),
             due,
             text,
-            page: origin.as_ref().map(|o| o.page.clone()).or_else(|| page_linked(map, id, doc_dir?)),
+            page,
+            task_page: task_page.map(|tp| TaskPageRef { status: tp.state.status, parent: tp.parent.clone() }),
             opens: linked_file(map, id).is_some() || (map.link(id).is_some() && map.link_node(id).is_none()),
             origin,
-            checked: map.has_icon(id, ICON_CHECKMARK),
+            checked: map.has_icon(id, ICON_CHECKMARK) || task_page.is_some_and(|tp| !tp.state.status.is_open()),
             in_todo,
             children: below(map, id),
         }
     }
+
+    /// The task of a task page, listed by its name.
+    fn of_page(tp: &TaskPage) -> Task {
+        Task {
+            id: TaskId::Page(tp.name.clone()),
+            due: tp.state.due.clone(),
+            text: tp.name.clone(),
+            origin: None,
+            page: Some(tp.name.clone()),
+            opens: true,
+            checked: !tp.state.status.is_open(),
+            in_todo: tp.in_todo,
+            children: Vec::new(),
+            task_page: Some(TaskPageRef { status: tp.state.status, parent: tp.parent.clone() }),
+        }
+    }
+}
+
+/// The task pages by name.
+type TaskPages<'a> = HashMap<&'a str, &'a TaskPage>;
+
+fn by_name(task_pages: &[TaskPage]) -> TaskPages<'_> {
+    task_pages.iter().map(|t| (t.name.as_str(), t)).collect()
 }
 
 /// The texts of the nodes below `id`, with their depth (from 0).
@@ -160,17 +205,35 @@ fn split_date(text: &str) -> (Option<(String, NaiveDate)>, String) {
     }
 }
 
-/// The sections of the ToDo list; None when the map has no ToDo node.
-pub fn todo_list(map: &MindMap, doc_dir: Option<&Path>) -> Option<Vec<Section>> {
+/// The sections of the ToDo list; None when the map has no ToDo node. Open
+/// task pages that are due join the collections of the map (those in ToDo
+/// are in its section already).
+pub fn todo_list(
+    map: &MindMap,
+    doc_dir: Option<&Path>,
+    task_pages: &[TaskPage],
+    today: NaiveDate,
+) -> Option<Vec<Section>> {
     let todo = todo_node(map)?;
+    let pages = by_name(task_pages);
     let tasks = |nodes: Vec<NodeId>, in_todo| -> Vec<Task> {
-        nodes.into_iter().map(|n| Task::of_node(map, n, doc_dir, in_todo)).collect()
+        nodes.into_iter().map(|n| Task::of_node(map, n, doc_dir, in_todo, &pages)).collect()
     };
     let collection = |name| map.find_child_by_text(todo, name).map_or_else(Vec::new, |n| tasks(map.children(n), false));
     let own = map.children(todo).into_iter().filter(|&n| !is_collection(map, n)).collect();
+    let due = |wanted: fn(NaiveDate, NaiveDate) -> bool| {
+        let open = task_pages.iter().filter(|t| t.state.status.is_open() && !t.in_todo);
+        open.filter(move |t| t.state.due.as_ref().is_some_and(|(_, d)| wanted(*d, today))).map(Task::of_page)
+    };
+    let mut past_due = collection(PAST_DUE_NODE_NAME);
+    past_due.extend(due(|d, today| d < today));
+    // Newest first; the sort is stable, so the nodes of the map keep their order.
+    past_due.sort_by_key(|t| std::cmp::Reverse(t.due.as_ref().map(|d| d.1)));
+    let mut due_today = collection(DUE_TODAY_NODE_NAME);
+    due_today.extend(due(|d, today| d == today));
     Some(vec![
-        Section { heading: Heading::PastDue, tasks: collection(PAST_DUE_NODE_NAME) },
-        Section { heading: Heading::DueToday, tasks: collection(DUE_TODAY_NODE_NAME) },
+        Section { heading: Heading::PastDue, tasks: past_due },
+        Section { heading: Heading::DueToday, tasks: due_today },
         Section { heading: Heading::ToDo, tasks: tasks(own, true) },
     ])
 }
@@ -181,9 +244,17 @@ fn items_in_todo(map: &MindMap, doc_dir: &Path) -> HashSet<PageItem> {
     nodes.into_iter().filter_map(|n| origin_of(map, n, doc_dir)).collect()
 }
 
-/// The sections of the list of all Next Steps.
-pub fn page_list(map: &MindMap, doc_dir: Option<&Path>, pages: &[PageSteps]) -> Vec<Section> {
+/// The sections of the list of all tasks: the items of each page and the task
+/// pages below its node; those that are done or cancelled only with `show_done`.
+pub fn page_list(
+    map: &MindMap,
+    doc_dir: Option<&Path>,
+    pages: &[PageSteps],
+    task_pages: &[TaskPage],
+    show_done: bool,
+) -> Vec<Section> {
     let in_todo = doc_dir.map(|d| items_in_todo(map, d)).unwrap_or_default();
+    let shown = |t: &&TaskPage| show_done || t.state.status.is_open();
     let section = |p: &PageSteps| {
         let task = |step: &Step| {
             let origin = PageItem { page: p.page.clone(), item: step.text.clone() };
@@ -198,11 +269,19 @@ pub fn page_list(map: &MindMap, doc_dir: Option<&Path>, pages: &[PageSteps]) -> 
                 opens: true,
                 checked: false,
                 children: note_lines(&step.notes),
+                task_page: None,
             }
         };
-        Section { heading: Heading::Page(p.page.clone()), tasks: p.items.iter().map(task).collect() }
+        let below = task_pages.iter().filter(shown).filter(|t| t.parent.as_deref() == Some(p.page.as_str()));
+        let tasks = p.items.iter().map(task).chain(below.map(Task::of_page)).collect();
+        Section { heading: Heading::Page(p.page.clone()), tasks }
     };
-    pages.iter().filter(|p| !p.items.is_empty()).map(section).collect()
+    let mut sections: Vec<Section> = pages.iter().map(section).filter(|s| !s.tasks.is_empty()).collect();
+    let loose: Vec<Task> = task_pages.iter().filter(shown).filter(|t| t.parent.is_none()).map(Task::of_page).collect();
+    if !loose.is_empty() {
+        sections.push(Section { heading: Heading::Others, tasks: loose });
+    }
+    sections
 }
 
 /// The item of a page the node is a copy of: `<item> (<page>)` linking
@@ -289,6 +368,22 @@ pub fn add_to_todo(map: &mut MindMap, doc_dir: &Path, items: &[PageItem]) -> Res
         let n = map.create_child(todo, Some(added.len()));
         map.set_text(n, &todo_item_text(&item.item, &item.page));
         map.set_link_file(n, &page_file(doc_dir, &item.page));
+        added.push(n);
+    }
+    Ok(added)
+}
+
+/// Puts task pages at the top of root > ToDo, in order, as nodes named like the
+/// page and linking it, but those there already. Returns the new nodes.
+pub fn add_pages_to_todo(map: &mut MindMap, doc_dir: &Path, names: &[String]) -> Result<Vec<NodeId>, String> {
+    let todo = todo_node(map).ok_or(NO_TODO_NODE)?;
+    let there: HashSet<String> =
+        map.children(todo).into_iter().filter_map(|n| map.link_file(n)).map(|f| paths::key(&f)).collect();
+    let mut added = Vec::new();
+    for name in names.iter().filter(|n| !there.contains(&paths::key(&page_file(doc_dir, n)))) {
+        let n = map.create_child(todo, Some(added.len()));
+        map.set_text(n, name);
+        map.set_link_file(n, &page_file(doc_dir, name));
         added.push(n);
     }
     Ok(added)
@@ -390,6 +485,15 @@ pub fn children_of_copies(map: &MindMap, doc_dir: &Path, item: &PageItem) -> Vec
     copies_in_todo(map, doc_dir, item).into_iter().flat_map(|(n, _)| below(map, n)).collect()
 }
 
+/// A page name made of a task's text: reserved characters become spaces, and
+/// the name is not longer than a page name should be.
+pub fn page_name_for(text: &str) -> String {
+    const MAX_CHARS: usize = 80;
+    let cleaned: String =
+        text.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { ' ' } else { c }).collect();
+    cleaned.trim().chars().take(MAX_CHARS).collect::<String>().trim().to_string()
+}
+
 /// The date an answer names: `yy/MM/dd`, a day there is.
 pub fn parse_date(text: &str) -> Option<NaiveDate> {
     let text = text.trim();
@@ -463,7 +567,7 @@ mod tests {
         f.add_child(todo, "call the bank");
         copy(&mut f, todo, "24/05/01 late", "P");
         refresh(&mut f);
-        let list = todo_list(&f.map, Some(&f.doc_dir)).unwrap();
+        let list = todo_list(&f.map, Some(&f.doc_dir), &[], today()).unwrap();
         assert_eq!(headings(&list), [(Heading::PastDue, 1), (Heading::DueToday, 0), (Heading::ToDo, 3)]);
         // The overdue item in ToDo is listed there, at its place.
         assert_eq!(texts(&list[2]), ["step A", "call the bank", "late"]);
@@ -479,7 +583,7 @@ mod tests {
 
     #[test]
     fn a_map_without_todo_has_no_todo_list() {
-        assert_eq!(todo_list(&MindMap::new("root"), None), None);
+        assert_eq!(todo_list(&MindMap::new("root"), None, &[], today()), None);
     }
 
     #[test]
@@ -491,7 +595,7 @@ mod tests {
         f.add_child(a1, "a11");
         f.add_child(a, "a2");
         f.map.add_icon(a, ICON_CHECKMARK);
-        let list = todo_list(&f.map, None).unwrap();
+        let list = todo_list(&f.map, None, &[], today()).unwrap();
         let task = &list[2].tasks[0];
         assert!(task.checked);
         assert_eq!(task.children, [(0, "a1".into()), (1, "a11".into()), (0, "a2".into())]);
@@ -520,7 +624,7 @@ mod tests {
             assert_eq!(origin_of(&f.map, n, &dir), None);
         }
         // All of them have something to open, though.
-        let list = todo_list(&f.map, Some(&dir)).unwrap();
+        let list = todo_list(&f.map, Some(&dir), &[], today()).unwrap();
         assert!(list[2].tasks.iter().all(|t| t.opens));
     }
 
@@ -541,7 +645,7 @@ mod tests {
         f.add_page_node(archive, "Old");
         copy(&mut f, todo, "24/05/09 four", "B");
         let pages = refresh(&mut f);
-        let list = page_list(&f.map, Some(&f.doc_dir), &pages);
+        let list = page_list(&f.map, Some(&f.doc_dir), &pages, &[], false);
         let page = |n: &str| Heading::Page(n.into());
         assert_eq!(headings(&list), [(page("B"), 5), (page("A"), 1), (page("Only"), 1)]);
         assert_eq!(texts(&list[0]), ["one", "two", "three", "four", "five"]);
@@ -726,7 +830,7 @@ mod tests {
         let file = f.dir.path().join("notes.md");
         f.map.set_link_file(outside, &file);
         f.add_child(todo, "call");
-        let list = todo_list(&f.map, Some(&f.doc_dir)).unwrap();
+        let list = todo_list(&f.map, Some(&f.doc_dir), &[], today()).unwrap();
         let pages: Vec<Option<&str>> = list[2].tasks.iter().map(|t| t.page.as_deref()).collect();
         assert_eq!(pages, [Some("P"), Some("P"), None, None]);
     }
@@ -735,7 +839,7 @@ mod tests {
     fn the_notes_of_an_item_are_listed_below_it() {
         let notes = ["  * ask Bob", "", "    - by phone", "\tcall", "  later"].map(String::from).to_vec();
         let pages = [PageSteps { page: "P".into(), items: vec![Step { text: "step A".into(), notes }] }];
-        let list = page_list(&MindMap::new("root"), None, &pages);
+        let list = page_list(&MindMap::new("root"), None, &pages, &[], false);
         let below = [(0, "ask Bob"), (1, "by phone"), (1, "call"), (0, "later")].map(|(d, t)| (d, t.to_string()));
         assert_eq!(list[0].tasks[0].children, below);
     }

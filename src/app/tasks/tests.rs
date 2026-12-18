@@ -109,6 +109,7 @@ impl Test {
             Heading::DueToday => "Due Today".into(),
             Heading::ToDo => "ToDo".into(),
             Heading::Page(p) => p.clone(),
+            Heading::Others => "Others".into(),
         };
         let sections = self.app.tasks.sections().unwrap_or_default();
         sections
@@ -957,10 +958,25 @@ fn the_menu_of_a_task_offers_what_applies_to_it() {
     );
     assert_eq!(
         menu_of("step A"),
-        [&["Complete", "Open Page", "Show in Map", "Edit Task...", "Due Date..."][..], &moves, &["Remove from ToDo"]]
-            .concat()
+        [
+            &["Complete", "Open Page", "Show in Map", "Edit Task...", "Due Date...", "Convert to Task Page..."][..],
+            &moves,
+            &["Remove from ToDo"],
+        ]
+        .concat()
     );
-    assert_eq!(menu_of("late"), ["Complete", "Open Page", "Show in Map", "Edit Task...", "Due Date...", "Add to ToDo"]);
+    assert_eq!(
+        menu_of("late"),
+        [
+            "Complete",
+            "Open Page",
+            "Show in Map",
+            "Edit Task...",
+            "Due Date...",
+            "Convert to Task Page...",
+            "Add to ToDo"
+        ]
+    );
     // Several: only what applies to all of them.
     t.click("first");
     t.click_with("step A", Modifiers::CTRL);
@@ -975,14 +991,14 @@ fn the_menus_beside_the_tasks() {
     let mut t = with_todo();
     let update = "Update Next Steps and Search Index";
     t.msg(TaskMsg::SpaceRightClicked);
-    assert_eq!(menu(&t), ["New Task...", "Fold All", "Unfold All", update]);
+    assert_eq!(menu(&t), ["New Task...", "New Task Page...", "Fold All", "Unfold All", update]);
     t.msg(TaskMsg::HeadingRightClicked(Heading::PastDue));
-    assert_eq!(menu(&t), ["New Task...", "Fold All", "Unfold All", update]);
+    assert_eq!(menu(&t), ["New Task...", "New Task Page...", "Fold All", "Unfold All", update]);
     t.msg(TaskMsg::List(TaskList::All));
     t.msg(TaskMsg::SpaceRightClicked);
-    assert_eq!(menu(&t), ["Fold All", "Unfold All", update]);
+    assert_eq!(menu(&t), ["Show Done Tasks", "Fold All", "Unfold All", update]);
     t.msg(TaskMsg::HeadingRightClicked(Heading::Page("P".into())));
-    assert_eq!(menu(&t), ["New Task...", "Open Page", "Show in Map", "Fold All", "Unfold All"]);
+    assert_eq!(menu(&t), ["New Task...", "New Task Page...", "Open Page", "Show in Map", "Fold All", "Unfold All"]);
     // They act on the page.
     t.task(T::ShowInMap);
     let doc = t.app.doc.as_ref().unwrap();
@@ -1007,4 +1023,254 @@ fn the_view_is_drawn() {
             let _ = UserInterface::build(t.app.map_window(), size, Cache::new(), &mut renderer);
         }
     }
+}
+
+// --- Task pages ---
+
+/// A task page with a step of its own, due far in the future.
+const TASK_PAGE: &str = "---\nstatus: open\ndue: 99/01/01\n---\n[assets](T.assets)\n\n## Contents\n\n### Next Steps\n\n* inner step\n\n## Journal\n";
+
+fn node_named(f: &Fixture, name: &str) -> crate::mindmap::NodeId {
+    f.map.find_child_by_text(f.map.root(), name).unwrap()
+}
+
+/// Page `P`, with the node of the task page `T` below it; the lists of all tasks are shown.
+fn with_task_page() -> Test {
+    let mut t = test_with(&[("P", PAGE), ("T", TASK_PAGE)], |f| {
+        let (p, task) = (node_named(f, "P"), node_named(f, "T"));
+        f.map.move_node(task, p, None);
+    });
+    t.msg(TaskMsg::List(TaskList::All));
+    t
+}
+
+#[test]
+fn a_task_page_is_listed_with_the_tasks_of_the_page_it_is_below() {
+    let t = with_task_page();
+    assert_eq!(t.rows(), ["# P (6)", "step A", "step B", "step C", "step D", "step E", "T", "# T (1)", "inner step"]);
+    // The refresh keeps the node of the page below its steps.
+    assert_eq!(t.children_of("P"), ["step A", "step B", "step C", "step D", "step E", "T"]);
+    let task = t.app.tasks.task(&t.id("T")).unwrap();
+    assert_eq!(
+        (task.page.as_deref(), task.due.as_ref().map(|d| d.0.as_str()), task.checked),
+        (Some("T"), Some("99/01/01"), false)
+    );
+    assert_eq!(task.task_page.as_ref().and_then(|p| p.parent.as_deref()), Some("P"));
+}
+
+#[test]
+fn completing_a_task_page_marks_it_done_and_keeps_page_and_node() {
+    let mut t = with_task_page();
+    t.click("T");
+    t.press(Named::Space);
+    // The inner step of T is open, but that is a step, not a task page: no question.
+    assert!(t.app.dialogs.is_empty());
+    let done = format!("status: done\ndue: 99/01/01\ndone: {}\n", day(0));
+    assert_eq!(t.text("T"), TASK_PAGE.replace("status: open\ndue: 99/01/01\n", &done));
+    assert!(t.app.status.text().contains("completed: T"));
+    assert!(t.children_of("P").contains(&"T".to_string()));
+    assert!(!t.rows().contains(&"T".to_string()));
+    // Shown with the done tasks, checked.
+    t.task(T::ShowDone);
+    assert!(t.rows().contains(&"T".to_string()));
+    assert!(t.app.tasks.task(&t.id("T")).unwrap().checked);
+    // Undo puts the page back as it was.
+    t.ctrl("z");
+    assert_eq!(t.text("T"), TASK_PAGE);
+    // Completing it again and then opening it again by the check box.
+    t.click("T");
+    t.press(Named::Space);
+    assert!(t.text("T").contains("status: done"));
+    t.msg(TaskMsg::CheckClicked(t.id("T")));
+    assert_eq!(t.text("T"), TASK_PAGE);
+}
+
+#[test]
+fn cancelling_marks_the_page_cancelled() {
+    let mut t = with_task_page();
+    t.click("T");
+    t.task(T::Cancel);
+    assert!(t.text("T").contains("status: cancelled"));
+    assert!(t.text("T").contains(&format!("done: {}", day(0))));
+    // Not for a task that is cancelled, nor for an item.
+    t.task(T::ShowDone);
+    t.click("T");
+    assert!(!t.app.enabled(Command::Task(T::Cancel)));
+    t.click("step A");
+    assert!(!t.app.enabled(Command::Task(T::Cancel)));
+}
+
+#[test]
+fn completing_a_task_page_with_open_tasks_below_asks_first() {
+    let mut t = test_with(&[("P", PAGE), ("T", TASK_PAGE), ("U", "---\nstatus: open\n---\n")], |f| {
+        let (p, task, sub) = (node_named(f, "P"), node_named(f, "T"), node_named(f, "U"));
+        f.map.move_node(task, p, None);
+        f.map.move_node(sub, task, None);
+    });
+    t.msg(TaskMsg::List(TaskList::All));
+    t.click("T");
+    t.press(Named::Space);
+    assert!(t.dialog().unwrap().contains('U'), "{:?}", t.dialog());
+    assert_eq!(t.text("T"), TASK_PAGE);
+    send(&mut t.app, MapMsg::DialogCancel);
+    t.press(Named::Space);
+    send(&mut t.app, MapMsg::DialogOk);
+    assert!(t.text("T").contains("status: done"));
+    // U stays open.
+    assert_eq!(t.text("U"), "---\nstatus: open\n---\n");
+}
+
+#[test]
+fn the_due_date_of_a_task_page_is_in_its_front_matter() {
+    let mut t = with_task_page();
+    t.click("T");
+    t.task(T::DueDate);
+    assert_eq!(t.enter("24/05/09"), "99/01/01");
+    assert_eq!(t.text("T"), TASK_PAGE.replace("99/01/01", "24/05/09"));
+    // Past due: in the list ToDo.
+    t.msg(TaskMsg::List(TaskList::ToDo));
+    assert_eq!(t.rows()[0..2], ["# Past Due (1)", "T"]);
+    t.ctrl("z");
+    assert_eq!(t.text("T"), TASK_PAGE);
+    t.msg(TaskMsg::List(TaskList::All));
+    t.click("T");
+    t.task(T::DueDate);
+    t.enter("");
+    assert_eq!(t.text("T"), TASK_PAGE.replace("due: 99/01/01\n", ""));
+}
+
+#[test]
+fn a_task_page_is_renamed_with_its_files() {
+    let mut t = with_task_page();
+    std::fs::create_dir(t.f.doc_dir.join("T.assets")).unwrap();
+    t.click("T");
+    t.task(T::Edit);
+    assert_eq!(t.enter("Task Two"), "T");
+    assert!(t.file("Task Two").is_file() && !t.file("T").exists());
+    assert!(t.f.doc_dir.join("Task Two.assets").is_dir());
+    t.read_pages();
+    assert_eq!(t.children_of("P").last().map(String::as_str), Some("Task Two"));
+    assert!(t.rows().contains(&"Task Two".to_string()));
+    assert!(t.text("Task Two").contains("[assets](Task Two.assets)"));
+}
+
+#[test]
+fn a_task_page_goes_to_todo_and_comes_out_again() {
+    let mut t = with_task_page();
+    t.click("T");
+    t.press(Named::F8);
+    assert_eq!(t.todo(), ["T"]);
+    t.read_pages();
+    // In ToDo it is marked and no longer added again.
+    assert!(t.app.tasks.task(&t.id("T")).unwrap().in_todo);
+    assert!(!t.app.enabled(Command::Task(T::Add)));
+    // The refresh keeps the node.
+    assert_eq!(t.todo(), ["T"]);
+    t.msg(TaskMsg::List(TaskList::ToDo));
+    assert_eq!(t.rows(), ["# Past Due (0)", "# Due Today (0)", "# ToDo (1)", "T"]);
+    t.click("T");
+    t.press(Named::Space);
+    // Done: out of ToDo, the page marked.
+    assert_eq!(t.todo(), Vec::<String>::new());
+    assert!(t.text("T").contains("status: done"));
+    t.ctrl("z");
+    assert_eq!(t.todo(), ["T"]);
+    assert_eq!(t.text("T"), TASK_PAGE);
+}
+
+#[test]
+fn a_new_task_page_is_made_below_the_page() {
+    let mut t = with_task_page();
+    t.msg(TaskMsg::HeadingRightClicked(Heading::Page("P".into())));
+    t.task(T::NewPage);
+    assert!(t.dialog().unwrap().contains("below P"));
+    t.enter("New one");
+    let page = t.text("New one");
+    assert!(page.starts_with("\u{feff}---\r\nstatus: open\r\n---\r\n"), "{page:?}");
+    assert!(page.contains("[assets](New one.assets)"));
+    assert!(t.f.doc_dir.join("New one.assets").is_dir());
+    assert_eq!(t.children_of("P").last().map(String::as_str), Some("New one"));
+    t.read_pages();
+    assert!(t.rows().contains(&"New one".to_string()));
+    assert_eq!(t.selected(), ["New one"]);
+    // The name is taken.
+    t.msg(TaskMsg::HeadingRightClicked(Heading::Page("P".into())));
+    t.task(T::NewPage);
+    t.enter("New one");
+    assert_eq!(t.dialog(), Some("page file already exists."));
+    assert_eq!(t.children_of("P").iter().filter(|c| *c == "New one").count(), 1);
+}
+
+#[test]
+fn a_new_task_page_in_todo_goes_to_the_top() {
+    let mut t = with_todo();
+    t.task(T::NewPage);
+    assert!(t.dialog().unwrap().contains("in ToDo"));
+    t.enter("Do it");
+    assert_eq!(t.todo(), ["Do it", "first", "step A (P)", "step B (P)"]);
+    assert!(t.text("Do it").contains("status: open"));
+    assert_eq!(t.selected(), ["Do it"]);
+}
+
+#[test]
+fn an_item_becomes_a_task_page_with_its_date_and_notes() {
+    let mut t = with_todo();
+    t.msg(TaskMsg::List(TaskList::All));
+    t.click("step A");
+    t.task(T::ToPage);
+    assert_eq!(t.enter("Step A page"), "step A");
+    let page = t.text("Step A page");
+    assert!(page.starts_with("\u{feff}---\r\nstatus: open\r\n---\r\n"), "{page:?}");
+    assert!(page.contains("* step A\r\n") && page.contains("* ask Bob first"), "{page:?}");
+    // Taken out of the page and from ToDo; the page is below the node of P.
+    assert_eq!(t.text("P"), PAGE.replace("* step A\n  * ask Bob first\n", ""));
+    assert_eq!(t.todo(), ["first", "step B (P)"]);
+    assert_eq!(t.children_of("P").last().map(String::as_str), Some("Step A page"));
+    t.read_pages();
+    assert_eq!(t.selected(), ["Step A page"]);
+    // One undo step puts the line back; the page file stays, the node goes.
+    t.ctrl("z");
+    assert_eq!(t.text("P"), PAGE);
+    assert_eq!(t.todo(), ["first", "step A (P)", "step B (P)"]);
+    assert!(!t.children_of("P").contains(&"Step A page".to_string()));
+}
+
+#[test]
+fn a_dated_item_gives_its_date_to_the_page() {
+    let date = day(3);
+    let page = format!("### Next Steps\n\n* {date} pay the bill\n");
+    let mut t = test_with(&[("P", &page)], |_| ());
+    t.msg(TaskMsg::List(TaskList::All));
+    t.click("pay the bill");
+    t.task(T::ToPage);
+    assert_eq!(t.enter("Pay"), "pay the bill");
+    assert!(t.text("Pay").contains(&format!("due: {date}")), "{}", t.text("Pay"));
+    assert!(!t.text("P").contains("pay the bill"));
+}
+
+#[test]
+fn make_task_gives_a_page_the_front_matter_and_can_be_taken_back() {
+    let mut t = test_with(&[("P", PAGE)], |_| ());
+    t.run(Command::ShowMap);
+    let p = t.map().find_child_by_text(t.map().root(), "P").unwrap();
+    t.app.doc.as_mut().unwrap().select(vec![p]);
+    t.run(Command::MakeTask);
+    assert_eq!(t.text("P"), format!("---\nstatus: open\n---\n{PAGE}"));
+    // Again: it is a task already.
+    t.run(Command::MakeTask);
+    assert_eq!(t.text("P"), format!("---\nstatus: open\n---\n{PAGE}"));
+    t.run(Command::Undo);
+    assert_eq!(t.text("P"), PAGE);
+}
+
+#[test]
+fn the_map_makes_a_task_page_from_a_node() {
+    let mut t = test_with(&[("P", PAGE)], |_| ());
+    t.run(Command::ShowMap);
+    let doc = t.app.doc.as_mut().unwrap();
+    let root = doc.map().root();
+    let node = doc.try_change(|map| Ok::<_, String>(map.add_child(root, "Fresh"))).unwrap();
+    doc.select(vec![node]);
+    t.run(Command::NewTaskPage);
+    assert!(t.text("Fresh").starts_with("\u{feff}---\r\nstatus: open\r\n---\r\n"), "{:?}", t.text("Fresh"));
 }

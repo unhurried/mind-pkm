@@ -5,7 +5,7 @@ use super::file::AfterUnsaved;
 use super::{App, DIALOG_INPUT_ID, Message};
 use crate::mindmap::{MindMap, NodeId};
 use crate::pkm::commands;
-use crate::pkm::tasks::TaskId;
+use crate::pkm::tasks::{PageItem, TaskId};
 use crate::pkm::{DocType, filter::Filter};
 use chrono::Local;
 use iced::Task;
@@ -33,6 +33,8 @@ pub enum Dialog {
 pub enum ConfirmAction {
     DeleteDocs(Vec<(NodeId, Option<DocType>)>),
     CompleteTasks(Vec<TaskId>),
+    /// Cancels these task pages.
+    CancelTasks(Vec<TaskId>),
     /// Takes these tasks out of root > ToDo.
     RemoveTasks(Vec<NodeId>),
 }
@@ -47,6 +49,10 @@ pub enum InputAction {
     SetDueDate(TaskId),
     /// A new task of a page, or of ToDo.
     NewTask(Option<String>),
+    /// A new task page below the page given, or in ToDo.
+    NewTaskPage(Option<String>),
+    /// A page for an item of Next Steps: its name.
+    ConvertItem(PageItem),
 }
 
 impl App {
@@ -100,6 +106,7 @@ impl App {
             Some(Dialog::Confirm { action, .. }) => match action {
                 ConfirmAction::DeleteDocs(targets) => self.delete_docs(&targets),
                 ConfirmAction::CompleteTasks(ids) => self.complete_tasks(ids, true),
+                ConfirmAction::CancelTasks(ids) => self.finish_tasks(ids, true, true),
                 ConfirmAction::RemoveTasks(nodes) => {
                     self.remove_tasks(nodes, true);
                     Task::none()
@@ -188,6 +195,8 @@ impl App {
             InputAction::EditTask(id) => return self.reword_task(&id, &value),
             InputAction::SetDueDate(id) => return self.set_due_date(&id, &value),
             InputAction::NewTask(page) => return self.new_task(page.as_deref(), &value),
+            InputAction::NewTaskPage(parent) => return self.new_task_page(parent.as_deref(), &value),
+            InputAction::ConvertItem(item) => return self.convert_item(&item, &value),
         }
         Task::none()
     }
@@ -197,7 +206,7 @@ impl App {
     /// Edit (F2) on a page or directory node: renames it with its files; open
     /// pages are saved first and follow. The files stay renamed, so the map's
     /// undo history ends here.
-    fn rename_doc(&mut self, id: NodeId, kind: DocType, name: &str) {
+    pub(super) fn rename_doc(&mut self, id: NodeId, kind: DocType, name: &str) {
         if !self.doc.as_ref().is_some_and(|d| d.map().exists(id)) {
             return;
         }

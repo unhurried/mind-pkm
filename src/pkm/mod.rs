@@ -8,8 +8,10 @@
 pub mod assets;
 pub mod commands;
 pub mod filter;
+pub mod front;
 pub mod next_steps;
 pub mod steps;
+pub mod taskpage;
 pub mod tasks;
 
 use crate::markdown::page::strip_bom;
@@ -207,6 +209,9 @@ pub fn rename_todo_items(map: &mut MindMap, doc_dir: &Path, old_name: &str, new_
         let text = map.text(item);
         if let Some(stripped) = text.strip_suffix(&old_suffix) {
             map.set_text(item, &todo_item_text(stripped, new_name));
+        } else if text == old_name {
+            // A task page put into ToDo is named like the page.
+            map.set_text(item, new_name);
         }
         map.set_link_file(item, &page_file(doc_dir, new_name));
     }

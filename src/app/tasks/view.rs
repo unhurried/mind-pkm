@@ -8,6 +8,7 @@ use crate::app::keyed_column::keyed_column;
 use crate::app::scroll_watch::scroll_watch;
 use crate::app::view::{BAR_BG, BAR_BORDER, LINK_COLOR, MAP_BG, MUTED, RED, SELECTED_BG, SELECTED_BORDER};
 use crate::app::{App, MapMsg};
+use crate::pkm::taskpage::Status;
 use crate::pkm::tasks::{Heading, MoveTo, Section, Task, TaskId};
 use chrono::{Local, NaiveDate};
 use iced::advanced::text::{Shaping, Wrapping};
@@ -65,6 +66,7 @@ fn heading_label(heading: &Heading) -> &str {
         Heading::DueToday => "Due Today",
         Heading::ToDo => "ToDo",
         Heading::Page(page) => page,
+        Heading::Others => "Others",
     }
 }
 
@@ -91,7 +93,7 @@ impl App {
     pub(in crate::app) fn tasks_view(&self) -> Element<'_, MapMsg> {
         let list = self.tasks.list;
         let choose = |label, of| tab(label, list == of, MapMsg::Tasks(TaskMsg::List(of)));
-        let lists = container(row![choose("ToDo", TaskList::ToDo), choose("All Next Steps", TaskList::All)].spacing(4))
+        let lists = container(row![choose("ToDo", TaskList::ToDo), choose("All Tasks", TaskList::All)].spacing(4))
             .padding([6, 8])
             .width(Fill)
             .style(|_| container::background(BAR_BG).border(border::color(BAR_BORDER).width(1)));
@@ -100,7 +102,7 @@ impl App {
         let body = match (self.tasks.sections(), list) {
             (None, TaskList::ToDo) => note("ToDo node is missing."),
             (None, TaskList::All) => note("Reading the pages..."),
-            (Some([]), _) => note("No Next Steps."),
+            (Some([]), _) => note("No tasks."),
             (Some(sections), _) => self.task_list(sections),
         };
         let body = container(body).width(Fill).height(Fill).style(|_| container::background(MAP_BG));
@@ -123,7 +125,7 @@ impl App {
             let dated = section.tasks.iter().any(|t| t.due.is_some());
             for task in &section.tasks {
                 let nth = seen.entry(&task.id).or_default();
-                list = list.push(row_key((&task.id, *nth)), self.task_row(task, today, dated));
+                list = list.push(row_key((&task.id, *nth)), self.task_row(task, &section.heading, today, dated));
                 *nth += 1;
             }
         }
@@ -142,7 +144,7 @@ impl App {
             .into()
     }
 
-    fn task_row<'a>(&'a self, task: &'a Task, today: NaiveDate, dated: bool) -> Element<'a, MapMsg> {
+    fn task_row<'a>(&'a self, task: &'a Task, heading: &Heading, today: NaiveDate, dated: bool) -> Element<'a, MapMsg> {
         let message = |msg: fn(TaskId) -> TaskMsg| MapMsg::Tasks(msg(task.id.clone()));
         let place = self.tasks.place();
         let (selected, focused) = (place.selection.contains(&task.id), place.focus.as_ref() == Some(&task.id));
@@ -171,7 +173,23 @@ impl App {
             body = body.push(container(note).padding(iced::Padding::default().left(left)));
         }
         cells = cells.push(body);
+        let small = |content: String| -> Element<'a, MapMsg> {
+            text(content).size(SMALL_FONT_SIZE).color(MUTED).wrapping(Wrapping::None).shaping(Shaping::Advanced).into()
+        };
         let at_the_end: Option<Element<MapMsg>> = match (&task.id, &task.origin) {
+            // A task page: what it is, below which page (unless the heading says so), and its state.
+            (TaskId::Page(_) | TaskId::Node(_), None) if task.task_page.is_some() => {
+                let page = task.task_page.as_ref().expect("checked");
+                let parent = page.parent.as_ref().filter(|p| *heading != Heading::Page((*p).clone()));
+                let state = match page.status {
+                    Status::Open => None,
+                    other => Some(other.as_str().to_string()),
+                };
+                let todo = (task.in_todo && matches!(task.id, TaskId::Page(_))).then(|| "in ToDo".to_string());
+                let parts: Vec<String> =
+                    parent.cloned().into_iter().chain(["page".to_string()]).chain(state).chain(todo).collect();
+                Some(small(parts.join(" · ")))
+            }
             // The page is in the heading there.
             (TaskId::Item(_), _) => {
                 task.in_todo.then(|| text("in ToDo").size(SMALL_FONT_SIZE).color(MUTED).wrapping(Wrapping::None).into())
@@ -189,7 +207,7 @@ impl App {
                     })
                     .on_press(message(TaskMsg::PageClicked)),
             ))),
-            (TaskId::Node(_), None) => None,
+            (TaskId::Node(_), None) | (TaskId::Page(_), _) => None,
         };
         if let Some(element) = at_the_end {
             cells = cells.push(container(element).width(FillPortion(PAGE_PORTION)).align_x(Alignment::End));
@@ -205,7 +223,7 @@ impl App {
         }
         let node = match task.id {
             TaskId::Node(id) => Some(id),
-            TaskId::Item(_) => None,
+            TaskId::Item(_) | TaskId::Page(_) => None,
         };
         let (before, after) = match self.tasks.drop_place() {
             Some(MoveTo::Before(n)) => (Some(n) == node, false),

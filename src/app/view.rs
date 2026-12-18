@@ -161,6 +161,8 @@ pub const MENUS: &[Menu<Command>] = &[
             ("Toggle Checkmark", "F7", Command::ToggleCheckmark),
             ("Add to ToDo", "F8", Command::AddToToDo),
             ("New Page", "F9 / Ctrl+N", Command::NewPage),
+            ("New Task Page", "", Command::NewTaskPage),
+            ("Make Task", "", Command::MakeTask),
             ("New Directory", "F10 / Ctrl+Shift+N", Command::NewDirectory),
             ("Delete", "F11 / Delete", Command::PkmDelete),
             ("Delete without Confirmation", "Ctrl+F11 / Ctrl+Delete", Command::PkmDeleteNow),
@@ -179,6 +181,9 @@ pub const MENUS: &[Menu<Command>] = &[
             ("Open Page", "Enter / F1 / Ctrl+O", Command::Task(TaskCommand::OpenPage)),
             ("Show in Map", "", Command::Task(TaskCommand::ShowInMap)),
             ("New Task...", "Insert", Command::Task(TaskCommand::New)),
+            ("New Task Page...", "", Command::Task(TaskCommand::NewPage)),
+            ("Convert to Task Page...", "", Command::Task(TaskCommand::ToPage)),
+            ("Cancel Task", "", Command::Task(TaskCommand::Cancel)),
             ("Edit Task...", "F2 / Ctrl+E", Command::Task(TaskCommand::Edit)),
             ("Due Date...", "Ctrl+D", Command::Task(TaskCommand::DueDate)),
             ("Move to Top", "", Command::Task(TaskCommand::MoveToTop)),
@@ -186,6 +191,7 @@ pub const MENUS: &[Menu<Command>] = &[
             ("Move Down", "Ctrl+Down", Command::Task(TaskCommand::MoveDown)),
             ("Add to ToDo", "F8", Command::Task(TaskCommand::Add)),
             ("Remove from ToDo", "F11 / Delete", Command::Task(TaskCommand::Remove)),
+            ("Show Done Tasks", "", Command::Task(TaskCommand::ShowDone)),
             ("Fold All", "", Command::Task(TaskCommand::FoldAll)),
             ("Unfold All", "", Command::Task(TaskCommand::UnfoldAll)),
         ],
@@ -211,6 +217,8 @@ pub const NODE_MENU: &[Option<Command>] = &[
     Some(Command::ToggleCheckmark),
     Some(Command::AddToToDo),
     Some(Command::NewPage),
+    Some(Command::NewTaskPage),
+    Some(Command::MakeTask),
     Some(Command::NewDirectory),
     Some(Command::PkmDelete),
     Some(Command::OpenExternally),
@@ -431,7 +439,9 @@ impl App {
     fn menu_dropdown(&self, index: usize) -> Element<'_, MapMsg> {
         let builtin = self.editor_prefs.builtin;
         let (has_map, tasks) = (self.doc.is_some(), self.tasks.shown);
+        let show_done = self.tasks.show_done;
         let checked = move |cmd| match cmd {
+            Command::Task(TaskCommand::ShowDone) => show_done,
             Command::ToggleBuiltinEditor => builtin,
             Command::ShowMap => has_map && !tasks,
             Command::ShowTasks => has_map && tasks,

@@ -130,7 +130,7 @@ The application SHALL keep its settings in `%APPDATA%\mind-pkm\`: the last opene
 The settings SHALL also hold whether the map or the Tasks view was last shown, and with which list, and the next start SHALL show the same.
 
 #### Scenario: Tasks view kept
-- **WHEN** the application is closed with the list All Next Steps shown and started again
+- **WHEN** the application is closed with the list All Tasks shown and started again
 - **THEN** the map opens in the Tasks view with that list
 
 ### Requirement: Arrow pointer

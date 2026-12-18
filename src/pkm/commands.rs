@@ -165,18 +165,31 @@ fn rename_directory(map: &mut MindMap, doc_dir: &Path, id: NodeId, new_name: &st
 pub fn new_page(map: &mut MindMap, id: NodeId, template: &str, today: NaiveDate) -> Result<PathBuf, String> {
     let doc_dir = load_doc_dir(map)?;
     let name = map.text(id);
-    if !is_valid_name(&name) {
+    if is_valid_name(&name) {
+        let page_link = page_file(&doc_dir, &name);
+        let page = checked_path(&page_link, &doc_dir)?;
+        if page.exists() && page.is_file() {
+            map.set_link_file(id, &page_link);
+            return Err("page file already exists.".into());
+        }
+    }
+    let page_link = new_page_file(&doc_dir, &name, template, today)?;
+    map.set_link_file(id, &page_link);
+    Ok(page_link)
+}
+
+/// Creates the page `<docDir>/<name>.md` from the template, with its assets
+/// directory, and returns the page file. An existing page is an error.
+pub fn new_page_file(doc_dir: &Path, name: &str, template: &str, today: NaiveDate) -> Result<PathBuf, String> {
+    if !is_valid_name(name) {
         return Err("page name includes invalid characters".into());
     }
-    let page_link = page_file(&doc_dir, &name);
-    let page = checked_path(&page_link, &doc_dir)?;
+    let page_link = page_file(doc_dir, name);
+    let page = checked_path(&page_link, doc_dir)?;
     if page.exists() {
-        if page.is_file() {
-            map.set_link_file(id, &page_link);
-        }
         return Err("page file already exists.".into());
     }
-    let assets = checked_path(&assets_dir(&doc_dir, &name), &doc_dir)?;
+    let assets = checked_path(&assets_dir(doc_dir, name), doc_dir)?;
     if assets.exists() {
         return Err("page assets directory already exists.".into());
     }
@@ -198,7 +211,6 @@ pub fn new_page(map: &mut MindMap, id: NodeId, template: &str, today: NaiveDate)
     if let Err(e) = staged.persist_noclobber(&page) {
         return Err(undo_assets_creation(e.error, &assets));
     }
-    map.set_link_file(id, &page_link);
     Ok(page_link)
 }
 

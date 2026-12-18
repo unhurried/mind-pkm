@@ -64,7 +64,7 @@ The PKM menu SHALL offer Open Externally (without a shortcut), which opens the f
 - **THEN** its `.md` file opens in the application Windows associates with `.md`
 
 ### Requirement: Edit (F2) renames pages and directories
-Edit on a page or directory node SHALL ask for a new name and rename the page file and its assets directory (if any), or the directory, together with the node text and link. For a page it SHALL also update links to the page and its assets and standalone mentions of their filenames, preserving references to other files and update the ToDo items copied from the page - the direct children of `root > ToDo` and the items of `ToDo > Due Today` and `ToDo > Past Due` - to name and link the renamed page.
+Edit on a page or directory node SHALL ask for a new name and rename the page file and its assets directory (if any), or the directory, together with the node text and link. For a page it SHALL also update links to the page and its assets and standalone mentions of their filenames, preserving references to other files.
 
 #### Scenario: Renaming a page
 - **WHEN** page node `C++ Memo` (with `C++ Memo.assets/`) is renamed to `Rust Memo`
@@ -77,6 +77,17 @@ Edit on a page or directory node SHALL ask for a new name and rename the page fi
 #### Scenario: Renaming a page with a past-due step
 - **WHEN** Past Due holds `24/05/09 pay the bill (Task)` linking `Task.md` and page node `Task` is renamed to `Chores`
 - **THEN** Past Due holds `24/05/09 pay the bill (Chores)` linking `Chores.md`, without waiting for the next refresh
+
+#### Scenario: A task page in ToDo
+- **WHEN** ToDo has a child `T` linking `T.md` and page node `T` is renamed to `T2`
+- **THEN** that child is named `T2` and links `T2.md`
+
+### Requirement: Edit (F2) updates the ToDo copies of a renamed page
+Renaming a page SHALL update the ToDo items copied from it - the direct children of `root > ToDo` and the items of `ToDo > Due Today` and `ToDo > Past Due` - and a ToDo child named like the page, to name and link the renamed page.
+
+#### Scenario: A task page in ToDo
+- **WHEN** the task page `T` has a child of ToDo named `T` linking it and is renamed to `T2`
+- **THEN** the child is named `T2` and links `T2.md`
 
 ### Requirement: Edit (F2) refuses unsafe renames
 Edit SHALL refuse an invalid page or directory name, a target page, assets directory or directory that already exists, and a multi-selection (`select a single node to edit.`), changing nothing. A failed page rename SHALL leave the page content, page and assets names, and map links as they were.

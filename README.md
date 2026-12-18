@@ -88,6 +88,8 @@ The PKM menu holds the commands of the former add-on, with the same function key
 | F7 | Toggle Checkmark |
 | F8 | Add to ToDo |
 | F9 / Ctrl+N | New Page |
+| | New Task Page |
+| | Make Task |
 | F10 / Ctrl+Shift+N | New Directory |
 | F11 / Delete | Delete |
 | Ctrl+F11 / Ctrl+Delete | Delete without Confirmation |
@@ -120,10 +122,10 @@ With several nodes selected, Open, Delete and Add to ToDo act on all of them (De
 
 ## Tasks View
 
-The tabs at the right end of the menu bar (or View → Map / Tasks, or Ctrl+T) switch the window between the map and the tasks. Saving, undo, the search panel and the dialogs are the same in both; the view last shown comes back on the next start. The tasks are in two lists:
+The tabs at the right end of the menu bar (or View → Map / Tasks, or Ctrl+T) switch the window between the map and the tasks. Saving, undo, the search panel and the dialogs are the same in both; the view last shown comes back on the next start. A task is either an item under a page's `### Next Steps` heading, or a [task page](#task-pages). The tasks are in two lists:
 
-- **ToDo**: what `root > ToDo` holds, in the sections Past Due, Due Today and ToDo.
-- **All Next Steps**: every item (not only the first three) under the `### Next Steps` heading of every page on the map outside `archive`, by page, with its notes: the lines indented below it. Items that are in ToDo are marked.
+- **ToDo**: what `root > ToDo` holds, in the sections Past Due, Due Today and ToDo. Open task pages that are due join Past Due and Due Today.
+- **All Tasks**: the items under the `### Next Steps` heading of every page on the map outside `archive`, by page, with their notes (the lines indented below them), and the open task pages whose node is below that page's node. Items and task pages that are in ToDo are marked; task pages below no page are under Others; Show Done Tasks lists the finished ones too.
 
 The pages are read again whenever the view is opened, the window gets the keyboard back or a page is saved in the editor; F12 updates the search index as well.
 
@@ -135,6 +137,9 @@ The Task menu, and the menu of a right-click on the tasks, hold:
 | Enter / F1 / Ctrl+O | Open Page |
 | | Show in Map |
 | Insert | New Task... |
+| | New Task Page... |
+| | Convert to Task Page... |
+| | Cancel Task |
 | F2 / Ctrl+E | Edit Task... |
 | Ctrl+D | Due Date... |
 | | Move to Top |
@@ -142,19 +147,37 @@ The Task menu, and the menu of a right-click on the tasks, hold:
 | Ctrl+Down | Move Down |
 | F8 | Add to ToDo |
 | F11 / Delete | Remove from ToDo |
+| | Show Done Tasks |
 | | Fold All |
 | | Unfold All |
 
-- **Complete** (also a click on the check box): deletes the task's line from its page's Next Steps and the task from the lists and the map. Notes below the line are shown first and deleted with it after Yes. A task without a page is deleted from ToDo only.
+- **Complete** (also a click on the check box): deletes the task's line from its page's Next Steps and the task from the lists and the map. Notes below the line are shown first and deleted with it after Yes. A task without a page is deleted from ToDo only. A task page is marked done instead (its page and node stay), after asking when tasks below it are still open; Complete on a done or cancelled task page opens it again.
+- **Cancel Task**: marks a task page cancelled, as Complete marks it done.
+- **New Task Page**, **Convert to Task Page**: make a [task page](#task-pages) below the page of the selected heading or task (in ToDo: at the top of ToDo), or of the selected item, which is taken out of its page with its date and notes.
 - **Open Page** (also a double-click on the task or a click on the page's name), **Show in Map**: opens the task's page; switches to the map with the page's node selected.
-- **New Task**: in ToDo, a task without a page at the top; in All Next Steps, the first item of the page of the selected task, or of the page whose heading was right-clicked.
-- **Edit Task**, **Due Date**: change the text, or the `yy/MM/dd` date in front of it, in the page and on the map. An empty date removes it.
+- **New Task**: in ToDo, a task without a page at the top; in All Tasks, the first item of the page of the selected task, or of the page whose heading was right-clicked.
+- **Edit Task**, **Due Date**: change the text, or the `yy/MM/dd` date in front of it, in the page and on the map. An empty date removes it. For a task page, Edit Task renames the page (as Edit does on the map) and Due Date writes `due:` in its front matter.
 - **Move** (also dragging): orders the section ToDo, which is the order of the nodes on the map.
 - **Add to ToDo**, **Remove from ToDo**: put tasks of pages at the top of ToDo; take tasks out of it, leaving their pages as they are.
 
 Ctrl+Click and Shift+Click select several tasks; Up, Down, Home and End move the selection, with Shift extending it.
 
 Changes to a page are saved at once, unlike those to the map, and touch nothing but the lines of the task. Ctrl+Z takes back either in one step: a completed task returns to its place in the page and in ToDo, also when the page was edited elsewhere meanwhile. Unsaved changes in an editor window of the page are saved first.
+
+## Task Pages
+
+A task page is a page whose front matter has a `status`:
+
+```
+---
+status: open        # open / done / cancelled
+due: 26/12/20       # optional, yy/MM/dd
+done: 26/12/25      # when it was completed or cancelled; set by the app
+---
+[assets](My Task.assets)
+```
+
+Make one with **PKM → New Task Page** (like New Page, from the page template with the front matter in front of it), **PKM → Make Task** (adds the front matter to the selected pages) or the Tasks view's New Task Page and Convert to Task Page. A page stays a task page; a task page below a page node (any node, also of another task page) is listed with that page's tasks, so tasks of any depth can be kept. Completing, cancelling and dating a task page write its front matter and nothing else; everything else in the page, also other keys, comments and line endings, stays as it is. Pages written by hand are task pages as soon as they have a `status` (any other value than `done` and `cancelled` counts as open).
 
 ## Editing the Map
 

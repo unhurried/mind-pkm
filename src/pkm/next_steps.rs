@@ -15,6 +15,7 @@
 //! (on a background thread) and [`apply`] makes the changes to the map.
 
 use super::steps::{self, Step};
+use super::taskpage::{self, TaskState};
 use super::{
     DUE_TODAY_NODE_NAME, DocType, PAST_DUE_NODE_NAME, TODO_NODE_NAME, doc_type_of, filter, page_file, page_name_of,
     todo_item_text,
@@ -34,6 +35,24 @@ pub struct PageSteps {
     pub items: Vec<Step>,
 }
 
+/// A task page: a page whose front matter has a status.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskPage {
+    pub name: String,
+    pub state: TaskState,
+    /// The page whose node its node is below, if any.
+    pub parent: Option<String>,
+    /// Has a node among the direct children of root > ToDo.
+    pub in_todo: bool,
+}
+
+/// What is read of a page.
+#[derive(Debug, Clone)]
+struct PageRead {
+    items: Vec<Step>,
+    task: Option<TaskState>,
+}
+
 #[derive(Debug, Clone)]
 struct LinkedNode {
     id: NodeId,
@@ -43,6 +62,8 @@ struct LinkedNode {
     archived: bool,
     /// Below root > ToDo.
     in_todo: bool,
+    /// The nearest ancestor that links something.
+    parent: Option<NodeId>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +88,9 @@ pub struct Update {
     /// The pages with Next Steps that are not only linked from an archive,
     /// in the order of the map (those linked from ToDo alone last).
     pub pages: Vec<PageSteps>,
+    /// The task pages that are not only linked from an archive, in the order
+    /// of the map.
+    pub task_pages: Vec<TaskPage>,
     due_today: Vec<DueItem>,
     past_due: Vec<DueItem>,
 }
@@ -84,9 +108,13 @@ pub fn snapshot(map: &MindMap, doc_dir: &Path) -> Snapshot {
         let file = super::linked_file(map, id)?;
         let archived = std::iter::once(id).chain(map.ancestors(id)).any(|n| filter::is_archive(map, n));
         let in_todo = todo.is_some_and(|t| map.is_ancestor(t, id));
-        Some(LinkedNode { id, text: map.text(id), file, archived, in_todo })
+        Some(LinkedNode { id, text: map.text(id), file, archived, in_todo, parent: None })
     };
-    let nodes = map.preorder(map.root()).into_iter().filter_map(node).collect();
+    let mut nodes: Vec<LinkedNode> = map.preorder(map.root()).into_iter().filter_map(node).collect();
+    let linked: HashSet<NodeId> = nodes.iter().map(|n| n.id).collect();
+    for node in &mut nodes {
+        node.parent = map.ancestors(node.id).find(|a| linked.contains(a));
+    }
     let todo_items = todo
         .map(|todo| map.children(todo).into_iter().map(|c| (c, map.text(c), map.link_file(c))).collect())
         .unwrap_or_default();
@@ -99,29 +127,46 @@ pub fn read_next_step_items(page_file: &Path) -> Option<Vec<Step>> {
     Some(steps::read(&read_page(page_file).ok()?))
 }
 
+/// The pages read so far.
+struct Reads<'a> {
+    dir: &'a Path,
+    by_file: HashMap<String, Option<PageRead>>,
+}
+
+impl Reads<'_> {
+    fn of(&mut self, file: &Path) -> Option<PageRead> {
+        let dir = self.dir;
+        self.by_file
+            .entry(paths::key(file))
+            .or_insert_with(|| {
+                let text = read_page(&paths::resolve_inside(file, dir).ok()?).ok()?;
+                Some(PageRead { items: steps::read(&text), task: taskpage::read(&text) })
+            })
+            .clone()
+    }
+}
+
 /// Reads the pages; runs off the UI thread.
 pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
     let dir = &snapshot.doc_dir;
     // Every page is read once, whether page nodes or ToDo items (or both) refer to it.
-    let mut items_by_file: HashMap<String, Option<Vec<Step>>> = HashMap::new();
-    let mut items_of = |file: &Path| -> Option<Vec<Step>> {
-        items_by_file
-            .entry(paths::key(file))
-            .or_insert_with(|| read_next_step_items(&paths::resolve_inside(file, dir).ok()?))
-            .clone()
-    };
+    let mut reads = Reads { dir, by_file: HashMap::new() };
 
     let mut update = Update { doc_dir: dir.clone(), page_edits: snapshot.page_edits, ..Update::default() };
     let mut pages: Vec<String> = Vec::new();
     // Those listed, outside ToDo and only there.
     let mut listed: [Vec<String>; 2] = Default::default();
-    for LinkedNode { id, text, file, archived, in_todo } in &snapshot.nodes {
+    // The nodes of pages, with what they are below.
+    let mut page_nodes: Vec<&LinkedNode> = Vec::new();
+    for node in &snapshot.nodes {
+        let LinkedNode { id, text, file, archived, in_todo, .. } = node;
         if doc_type_of(text, file, dir) != Some(DocType::Page) {
             continue;
         }
-        if let Some(items) = items_of(&page_file(dir, text)) {
-            let first = items.into_iter().map(|s| s.text).collect();
+        if let Some(read) = reads.of(&page_file(dir, text)) {
+            let first = read.items.into_iter().map(|s| s.text).collect();
             update.next_steps.push((*id, text.clone(), first));
+            page_nodes.push(node);
             if !pages.contains(text) {
                 pages.push(text.clone());
             }
@@ -132,10 +177,13 @@ pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
         }
     }
 
+    update.task_pages = task_pages(snapshot, &page_nodes, &mut reads);
+    let parents: HashSet<&str> = update.task_pages.iter().filter_map(|t| t.parent.as_deref()).collect();
+
     let [outside, in_todo] = &listed;
     for page in outside.iter().chain(in_todo.iter().filter(|p| !outside.contains(p))) {
-        let items = items_of(&page_file(dir, page)).unwrap_or_default();
-        if !items.is_empty() {
+        let items = reads.of(&page_file(dir, page)).map(|r| r.items).unwrap_or_default();
+        if !items.is_empty() || parents.contains(page.as_str()) {
             update.pages.push(PageSteps { page: page.clone(), items });
         }
     }
@@ -146,9 +194,12 @@ pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
         if !paths::same_file(linked, &page_file(dir, &page)) || paths::resolve_inside(linked, dir).is_err() {
             continue;
         }
-        let stale = match items_of(linked) {
+        let read = reads.of(linked);
+        let stale = match &read {
             None => true,
-            Some(items) => !items.iter().any(|i| todo_item_text(&i.text, &page) == *text),
+            // A task page put into ToDo is not a copy of an item.
+            Some(r) if r.task.is_some() && *text == page => false,
+            Some(r) => !r.items.iter().any(|i| todo_item_text(&i.text, &page) == *text),
         };
         if stale {
             update.stale_todo_items.push(*node);
@@ -156,7 +207,8 @@ pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
     }
 
     for page in pages {
-        for Step { text: item, .. } in items_of(&page_file(dir, &page)).unwrap_or_default() {
+        let items = reads.of(&page_file(dir, &page)).map(|r| r.items).unwrap_or_default();
+        for Step { text: item, .. } in items {
             let Some(due) = super::due_date_of(&item) else { continue };
             let entry = DueItem { page: page.clone(), item, due };
             if due == today {
@@ -169,6 +221,46 @@ pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
     // Newest first; the sort is stable, so items of a date stay in page order.
     update.past_due.sort_by_key(|e| Reverse(e.due));
     update
+}
+
+/// The task pages among the page nodes (in the order of the map): those
+/// with a node outside the archive, with the page their node is below.
+fn task_pages(snapshot: &Snapshot, page_nodes: &[&LinkedNode], reads: &mut Reads) -> Vec<TaskPage> {
+    let dir = &snapshot.doc_dir;
+    let by_id: HashMap<NodeId, &LinkedNode> = snapshot.nodes.iter().map(|n| (n.id, n)).collect();
+    let page_ids: HashSet<NodeId> = page_nodes.iter().map(|n| n.id).collect();
+    // The page whose node the node is below.
+    let parent_of = |node: &LinkedNode| -> Option<String> {
+        let mut above = node.parent;
+        while let Some(id) = above {
+            if page_ids.contains(&id) {
+                return by_id.get(&id).map(|n| n.text.clone());
+            }
+            above = by_id.get(&id).and_then(|n| n.parent);
+        }
+        None
+    };
+    let in_todo: HashSet<String> =
+        snapshot.todo_items.iter().filter_map(|(_, _, linked)| linked.as_ref().map(|f| paths::key(f))).collect();
+    let mut names: Vec<&str> = Vec::new();
+    for node in page_nodes {
+        if !names.contains(&node.text.as_str()) {
+            names.push(&node.text);
+        }
+    }
+    let mut task_pages = Vec::new();
+    for name in names {
+        let Some(state) = reads.of(&page_file(dir, name)).and_then(|r| r.task) else { continue };
+        let nodes = || page_nodes.iter().filter(|n| n.text == name && !n.archived);
+        let outside = nodes().find(|n| !n.in_todo);
+        let todo_only = nodes().next();
+        let parent = outside.and_then(|n| parent_of(n)).filter(|p| p != name);
+        let is_in_todo = in_todo.contains(&paths::key(&page_file(dir, name)));
+        if outside.or(todo_only).is_some() {
+            task_pages.push(TaskPage { name: name.to_string(), state, parent, in_todo: is_in_todo });
+        }
+    }
+    task_pages
 }
 
 /// Applies the update to the map; nodes deleted or renamed since the snapshot
@@ -433,6 +525,49 @@ mod tests {
         assert!(!f.map.exists(orphan));
         assert!(f.map.exists(note));
         assert_eq!(todo_items(&f), vec![kept, fourth, unlinked, external]);
+    }
+
+    fn compute_fixture(f: &Fixture) -> Update {
+        compute(&snapshot(&f.map, &f.doc_dir), today())
+    }
+
+    #[test]
+    fn finds_task_pages_and_the_page_their_node_is_below() {
+        let mut f = Fixture::new();
+        let root = f.map.root();
+        let p = page(&mut f, "P", "### Next Steps\n* One\n", &[]);
+        f.write_page("T1", "---\nstatus: open\ndue: 24/05/20\n---\nbody\n");
+        let t1 = f.add_page_node(p, "T1");
+        f.write_page("Sub", "---\nstatus: open\n---\n### Next Steps\n* inner step\n");
+        f.add_page_node(t1, "Sub");
+        f.write_page("T2", "---\nstatus: done\n---\n");
+        f.add_page_node(root, "T2");
+        f.write_page("Old", "---\nstatus: open\n---\n");
+        let archive = f.add_child(root, "archive");
+        f.add_page_node(archive, "Old");
+        f.write_page("Plain", "text\n");
+        f.add_page_node(root, "Plain");
+        let update = compute_fixture(&f);
+        let found: Vec<_> = update.task_pages.iter().map(|t| (t.name.as_str(), t.parent.as_deref())).collect();
+        assert_eq!(found, [("T1", Some("P")), ("Sub", Some("T1")), ("T2", None)]);
+        assert_eq!(update.task_pages[0].state.due.as_ref().map(|d| d.0.as_str()), Some("24/05/20"));
+        let pages: Vec<_> = update.pages.iter().map(|p| (p.page.as_str(), p.items.len())).collect();
+        // T1 has no steps but a task page below it; Sub has a step.
+        assert_eq!(pages, [("P", 1), ("T1", 0), ("Sub", 1)]);
+    }
+
+    #[test]
+    fn a_task_page_in_todo_is_marked_and_not_deleted() {
+        let mut f = Fixture::new();
+        f.write_page("T", "---\nstatus: open\n---\n");
+        let todo = f.todo;
+        let node = f.add_page_node(todo, "T");
+        let copy = todo_item(&mut f, "gone", "T", None);
+        let update = compute_fixture(&f);
+        assert_eq!(update.task_pages.iter().map(|t| (t.name.as_str(), t.in_todo)).collect::<Vec<_>>(), [("T", true)]);
+        let mut map = f.map.clone();
+        assert!(apply(&mut map, &update));
+        assert!(map.exists(node) && !map.exists(copy));
     }
 
     #[test]

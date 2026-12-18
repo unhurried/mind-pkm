@@ -5,11 +5,12 @@ use super::file::{AfterUnsaved, FileAction};
 use super::node_edit::EditFor;
 use super::ui::zoom_step;
 use super::{App, MapMsg, Message, blocking, settings, viewport};
+use crate::markdown::page::strip_bom;
 use crate::mindmap::{MindMap, NodeId, Subtree};
 use crate::paths;
 use crate::pkm::commands::{self, EditKind};
 use crate::pkm::filter::FILTER_HELP_MESSAGE;
-use crate::pkm::{self, next_steps};
+use crate::pkm::{self, next_steps, taskpage};
 use chrono::Local;
 use iced::Task;
 use std::path::{Path, PathBuf};
@@ -54,6 +55,8 @@ pub enum Command {
     ToggleCheckmark,
     AddToToDo,
     NewPage,
+    NewTaskPage,
+    MakeTask,
     NewDirectory,
     PkmDelete,
     PkmDeleteNow,
@@ -86,8 +89,24 @@ pub enum TaskCommand {
     /// Remove from ToDo.
     Remove,
     New,
+    /// Make a new task page.
+    NewPage,
+    /// Cancel a task page.
+    Cancel,
+    /// Make a page of an item of Next Steps.
+    ToPage,
+    /// List the task pages that are done or cancelled too.
+    ShowDone,
     FoldAll,
     UnfoldAll,
+}
+
+/// What New Page, New Task Page and New Directory make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewDoc {
+    Page,
+    TaskPage,
+    Directory,
 }
 
 /// What was last cut or copied here: the subtrees, and the plain text put on
@@ -250,8 +269,10 @@ impl App {
                 }
                 Task::none()
             }
-            Command::NewPage => self.create_documents(true),
-            Command::NewDirectory => self.create_documents(false),
+            Command::NewPage => self.create_documents(NewDoc::Page),
+            Command::NewTaskPage => self.create_documents(NewDoc::TaskPage),
+            Command::MakeTask => self.make_tasks(),
+            Command::NewDirectory => self.create_documents(NewDoc::Directory),
             Command::PkmDelete | Command::PkmDeleteNow => {
                 let targets = commands::delete_targets(doc.map(), &doc.sorted_selection());
                 if targets.is_empty() {
@@ -380,9 +401,13 @@ impl App {
 
     /// New Page (F9) / New Directory (F10) for every selected node; opens what
     /// was created.
-    fn create_documents(&mut self, pages: bool) -> Task<Message> {
+    fn create_documents(&mut self, kind: NewDoc) -> Task<Message> {
         let Some(doc) = &mut self.doc else { return Task::none() };
-        let template = settings::page_template();
+        let pages = kind != NewDoc::Directory;
+        let template = match kind {
+            NewDoc::TaskPage => taskpage::made_task(strip_bom(&settings::page_template()), None),
+            _ => settings::page_template(),
+        };
         let today = Local::now().date_naive();
         let selection = doc.sorted_selection();
         let create =
