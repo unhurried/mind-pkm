@@ -239,7 +239,10 @@ fn page_nodes<'a>(map: &'a MindMap, doc_dir: &'a Path, page: &'a str) -> impl It
 
 /// The copies of an item among the children of its page's nodes.
 fn copies_below_pages(map: &MindMap, doc_dir: &Path, item: &PageItem) -> Vec<NodeId> {
-    page_nodes(map, doc_dir, &item.page).filter_map(|n| map.find_child_by_text(n, &item.item)).collect()
+    let copy = |n: NodeId| {
+        map.children(n).into_iter().find(|&c| map.text_ref(c) == item.item.as_str() && linked_file(map, c).is_none())
+    };
+    page_nodes(map, doc_dir, &item.page).filter_map(copy).collect()
 }
 
 /// Takes the copies of an item off the map.
@@ -365,10 +368,20 @@ pub fn page_node(map: &MindMap, doc_dir: &Path, page: &str) -> Option<NodeId> {
 }
 
 /// What is deleted with the node and is nowhere else: the texts below it
-/// with their depth, but none for the node of a page, whose children are
-/// only copies of its Next Steps.
+/// with their depth, but for the node of a page only those below its linked
+/// children, since its other children are copies of its Next Steps.
 pub fn own_children(map: &MindMap, id: NodeId, doc_dir: Option<&Path>) -> Vec<(usize, String)> {
-    if doc_dir.is_some_and(|d| doc_type(map, id, d) == Some(DocType::Page)) { Vec::new() } else { below(map, id) }
+    if doc_dir.is_none_or(|d| doc_type(map, id, d) != Some(DocType::Page)) {
+        return below(map, id);
+    }
+    let linked = map.children(id).into_iter().filter(|&c| linked_file(map, c).is_some());
+    linked.flat_map(|c| below_with_depth(map, c, 0)).collect()
+}
+
+/// The text of `id` and the nodes below it, with their depth from `depth`.
+fn below_with_depth(map: &MindMap, id: NodeId, depth: usize) -> Vec<(usize, String)> {
+    let top = map.depth(id);
+    map.preorder(id).into_iter().map(|n| (map.depth(n) - top + depth, map.text(n))).collect()
 }
 
 /// What is below the copies of an item under root > ToDo, and is deleted
@@ -556,6 +569,20 @@ mod tests {
     }
 
     #[test]
+    fn a_page_below_a_page_node_is_not_a_copy_of_an_item_named_like_it() {
+        let mut f = Fixture::new();
+        let node = page(&mut f, "P", &["Sub"]);
+        f.write_page("Sub", "text\n");
+        let sub = f.add_page_node(node, "Sub");
+        refresh(&mut f);
+        let copy_node = f.map.children(node)[0];
+        assert_ne!(copy_node, sub);
+        let dir = f.doc_dir.clone();
+        delete_copies(&mut f.map, &dir, &item("P", "Sub"));
+        assert_eq!(f.map.children(node), vec![sub]);
+    }
+
+    #[test]
     fn rewording_keeps_the_nodes_and_their_place() {
         let mut f = Fixture::new();
         let node = page(&mut f, "P", &["step A", "step B"]);
@@ -670,6 +697,11 @@ mod tests {
         assert_eq!(own_children(&f.map, a, Some(&dir)), [(0, "note".into())]);
         assert_eq!(f.texts(node), ["step A"]);
         assert!(own_children(&f.map, node, Some(&dir)).is_empty());
+        // A page below it is not a copy: what is below that one is lost with it.
+        f.write_page("Sub", "text\n");
+        let sub = f.add_page_node(node, "Sub");
+        f.add_child(sub, "remark");
+        assert_eq!(own_children(&f.map, node, Some(&dir)), [(0, "Sub".into()), (1, "remark".into())]);
         // Those of an item's copies in ToDo.
         let copied = copy(&mut f, todo, "step A", "P");
         let below = f.add_child(copied, "ask Bob");

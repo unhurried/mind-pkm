@@ -330,7 +330,7 @@ fn pages_read_before_a_change_are_not_taken() {
     assert!(t.app.tasks.reading());
     t.read_pages();
     assert_eq!(t.todo(), ["first", "step A (P)", "step B with Bob (P)"]);
-    assert_eq!(t.children_of("P"), ["step A", "step B with Bob", "step C"]);
+    assert_eq!(t.children_of("P"), ["step A", "step B with Bob", "step C", "step D", "step E"]);
 }
 
 // --- Selecting ---
@@ -458,12 +458,12 @@ fn completing_a_task_takes_its_line_and_its_copies() {
     assert!(t.app.dialogs.is_empty());
     assert_eq!(t.text("P"), PAGE.replace("* step B\n", ""));
     assert_eq!(t.todo(), ["first", "step A (P)"]);
-    assert_eq!(t.children_of("P"), ["step A", "step C"]);
+    assert_eq!(t.children_of("P"), ["step A", "step C", "step D", "step E"]);
     assert!(t.app.status.text().contains("step B") && t.app.status.text().contains("Ctrl+Z"));
-    // The refresh that follows fills the page node up again.
+    // The refresh that follows leaves the page node as it is.
     assert!(t.app.tasks.reading());
     t.read_pages();
-    assert_eq!(t.children_of("P"), ["step A", "step C", "step D"]);
+    assert_eq!(t.children_of("P"), ["step A", "step C", "step D", "step E"]);
 }
 
 #[test]
@@ -519,7 +519,7 @@ fn a_task_of_the_map_alone_goes_without_touching_a_file() {
     t.press(Named::Space);
     assert!(t.app.dialogs.is_empty());
     assert_eq!(t.todo(), ["first"]);
-    assert_eq!((t.text("P"), t.children_of("P").len()), (PAGE.into(), 3));
+    assert_eq!((t.text("P"), t.children_of("P").len()), (PAGE.into(), 5));
     t.click("first");
     t.press(Named::Space);
     assert!(t.dialog().unwrap().contains("a note"));
@@ -763,12 +763,12 @@ fn undo_puts_a_completed_task_back_after_a_refresh_and_other_edits() {
     assert_eq!(t.selected(), ["step A"]);
     t.read_pages();
     assert_eq!(t.todo(), ["first", "step A (P)", "step B (P)"]);
-    assert_eq!(t.children_of("P"), ["step A", "step B", "step C"]);
+    assert_eq!(t.children_of("P"), ["step A", "step B", "step C", "step D", "step E"]);
     t.ctrl("y");
     t.read_pages();
     assert_eq!(t.text("P"), PAGE.replace("* step A\n  * ask Bob first\n", "").replace("begun", "begun\nmore"));
     assert_eq!(t.todo(), ["first", "step B (P)"]);
-    assert_eq!(t.children_of("P"), ["step B", "step C", "step D"]);
+    assert_eq!(t.children_of("P"), ["step B", "step C", "step D", "step E"]);
     t.ctrl("z");
     t.read_pages();
     assert_eq!(t.text("P"), PAGE.replace("begun", "begun\nmore"));

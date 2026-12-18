@@ -1,8 +1,9 @@
 //! The Next Steps refresh.
 //!
-//! Up to 3 list items under a page's `### Next Steps` heading are synced into
-//! the page node's children; a page whose children already match is left
-//! untouched. The same refresh deletes the root > ToDo items (`<item> (<page>)`
+//! The list items under a page's `### Next Steps` heading are synced into
+//! the page node's first children; children that link something (the node of
+//! a page below it) stay after them, and a page whose children already match
+//! is left untouched. The same refresh deletes the root > ToDo items (`<item> (<page>)`
 //! linking the page file) whose text is no longer among *all* the page's Next
 //! Steps items, or whose page is gone. It then fills root > ToDo > Due Today /
 //! Past Due (created when missing) with the Next Steps items whose leading
@@ -25,8 +26,6 @@ use chrono::NaiveDate;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-
-const MAX_NEXT_STEPS: usize = 3;
 
 /// The Next Steps of a page: all of its items.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,7 +61,7 @@ pub struct Update {
     doc_dir: PathBuf,
     /// As in the snapshot: one made since makes the update outdated.
     pub page_edits: u64,
-    /// Page nodes (with their text when read) and their first Next Steps items.
+    /// Page nodes (with their text when read) and their Next Steps items.
     next_steps: Vec<(NodeId, String, Vec<String>)>,
     stale_todo_items: Vec<NodeId>,
     /// The pages with Next Steps that are not only linked from an archive,
@@ -121,7 +120,7 @@ pub fn compute(snapshot: &Snapshot, today: NaiveDate) -> Update {
             continue;
         }
         if let Some(items) = items_of(&page_file(dir, text)) {
-            let first = items.into_iter().map(|s| s.text).take(MAX_NEXT_STEPS).collect();
+            let first = items.into_iter().map(|s| s.text).collect();
             update.next_steps.push((*id, text.clone(), first));
             if !pages.contains(text) {
                 pages.push(text.clone());
@@ -180,8 +179,8 @@ pub fn apply(map: &mut MindMap, update: &Update) -> bool {
         if !map.exists(*node) || map.text(*node) != *text {
             continue;
         }
-        if map.child_texts(*node) != *lines {
-            sync_children(map, *node, lines.iter().map(|l| (l.as_str(), None)));
+        if !copies_match(map, *node, lines) {
+            sync_children(map, *node, lines.iter().map(|l| (l.as_str(), None)), true);
             changed = true;
         }
     }
@@ -217,18 +216,37 @@ fn apply_due_items(map: &mut MindMap, update: &Update) -> bool {
         if map.child_texts(holder).iter().eq(pending.iter().map(|(text, _)| text)) {
             continue;
         }
-        sync_children(map, holder, pending.iter().map(|(text, page)| (text.as_str(), Some(page.as_path()))));
+        sync_children(map, holder, pending.iter().map(|(text, page)| (text.as_str(), Some(page.as_path()))), false);
         changed = true;
     }
     changed
 }
 
+/// Whether the children of a page node are the copies `lines`, then the
+/// children that link something.
+fn copies_match(map: &MindMap, node: NodeId, lines: &[String]) -> bool {
+    let children = map.children(node);
+    let copies = children.iter().take_while(|&&c| super::linked_file(map, c).is_none()).count();
+    copies == lines.len()
+        && children[copies..].iter().all(|&c| super::linked_file(map, c).is_some())
+        && children[..copies].iter().zip(lines).all(|(&c, line)| map.text_ref(c) == line.as_str())
+}
+
 /// Makes the children of `parent` the given texts, in order: a child whose
 /// text is wanted stays (with its id, icons and attributes) and is moved into
 /// place, the others are deleted, and the missing texts are added (linking
-/// the file given).
-fn sync_children<'a>(map: &mut MindMap, parent: NodeId, wanted: impl Iterator<Item = (&'a str, Option<&'a Path>)>) {
+/// the file given). With `keep_linked`, children that link something are not
+/// touched: they follow the wanted ones.
+fn sync_children<'a>(
+    map: &mut MindMap,
+    parent: NodeId,
+    wanted: impl Iterator<Item = (&'a str, Option<&'a Path>)>,
+    keep_linked: bool,
+) {
     let mut old = map.children(parent);
+    if keep_linked {
+        old.retain(|&c| super::linked_file(map, c).is_none());
+    }
     for (index, (text, file)) in wanted.enumerate() {
         let child = match old.iter().position(|&c| map.text(c) == text) {
             Some(i) => {
@@ -310,12 +328,50 @@ mod tests {
     }
 
     #[test]
-    fn syncs_up_to_three_items_under_the_heading() {
+    fn syncs_all_items_under_the_heading() {
         let mut f = Fixture::new();
         let text = "[assets](Task.assets)\n\n## Contents\n\n### Next Steps\n\n* First step\n- Second step\n* x\n* Third step\n* Fourth step\n\n## Journal\n";
         let n = page(&mut f, "Task", text, &[]);
         refresh_fixture(&mut f);
-        assert_eq!(f.texts(n), vec!["First step", "Second step", "Third step"]);
+        assert_eq!(f.texts(n), vec!["First step", "Second step", "Third step", "Fourth step"]);
+    }
+
+    #[test]
+    fn linked_children_are_kept_after_the_items() {
+        let mut f = Fixture::new();
+        let n = page(&mut f, "Task", "### Next Steps\n* One\n* Two\n", &[]);
+        f.write_page("Child", "text\n");
+        let child = f.add_page_node(n, "Child");
+        let loose = f.add_child(n, "loose");
+        refresh_fixture(&mut f);
+        assert_eq!(f.texts(n), vec!["One", "Two", "Child"]);
+        assert_eq!(f.map.children(n)[2], child);
+        assert!(!f.map.exists(loose));
+        // Nothing left to do: the node and its child are untouched.
+        let before = f.map.children(n);
+        assert!(!refresh_fixture(&mut f));
+        assert_eq!(f.map.children(n), before);
+    }
+
+    #[test]
+    fn copies_go_in_front_of_a_linked_child_that_was_first() {
+        let mut f = Fixture::new();
+        let n = page(&mut f, "Task", "### Next Steps\n* One\n", &[]);
+        f.write_page("Child", "text\n");
+        let child = f.add_page_node(n, "Child");
+        let one = f.add_child(n, "One");
+        refresh_fixture(&mut f);
+        assert_eq!(f.map.children(n), vec![one, child]);
+    }
+
+    #[test]
+    fn a_page_without_heading_keeps_its_linked_children() {
+        let mut f = Fixture::new();
+        let n = page(&mut f, "Task", "nothing\n", &["old"]);
+        f.write_page("Child", "text\n");
+        let child = f.add_page_node(n, "Child");
+        refresh_fixture(&mut f);
+        assert_eq!(f.map.children(n), vec![child]);
     }
 
     #[test]
