@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.0](https://github.com/unhurried/mind-pkm/compare/v0.42.0...v0.43.0) (2026-12-18)
+
+### Features
+
+* feat(tasks): add task pages with front matter, listing, completing and creation ([13dbf81](https://github.com/unhurried/mind-pkm/commit/13dbf81))
+* feat(tasks): show every Next Steps item below a page node and keep linked children ([bd2cb4d](https://github.com/unhurried/mind-pkm/commit/bd2cb4d))
+
 ## [0.42.0](https://github.com/unhurried/mind-pkm/compare/v0.41.0...v0.42.0) (2026-12-17)
 
 ### Features
