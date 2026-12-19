@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.46.0](https://github.com/unhurried/mind-pkm/compare/v0.45.0...v0.46.0) (2026-12-19)
+
+### Features
+
+* feat(pages): add an empty Contents chapter to new task pages ([91097e4](https://github.com/unhurried/mind-pkm/commit/91097e4))
+
 ## [0.45.0](https://github.com/unhurried/mind-pkm/compare/v0.44.0...v0.45.0) (2026-12-19)
 
 ### Features
