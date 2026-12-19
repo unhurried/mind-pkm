@@ -552,14 +552,17 @@ mod tests {
     }
 
     #[test]
-    fn a_task_page_template_has_a_journal_for_today_and_no_contents() {
+    fn a_task_page_template_has_contents_and_a_journal_for_today() {
         let mut f = Fixture::new();
         let root = f.map.root();
         let n = f.add_child(root, "My Task");
         let template = crate::pkm::taskpage::made_task(strip_bom(TASK_TEMPLATE), None);
         let page = new_page(&mut f.map, n, &template, today()).unwrap();
         let text = read_page(&page).unwrap();
-        assert_eq!(text, "---\r\nstatus: open\r\n---\r\n## Journal\r\n\r\n### 24/05/10\r\n\r\n* \r\n");
+        assert_eq!(
+            text,
+            "---\r\nstatus: open\r\n---\r\n## Contents\r\n\r\n## Journal\r\n\r\n### 24/05/10\r\n\r\n* \r\n"
+        );
         assert!(crate::pkm::taskpage::read(&text).is_some());
     }
 

@@ -1187,7 +1187,7 @@ fn a_new_task_page_is_made_below_the_page() {
     t.enter("New one");
     let page = t.text("New one");
     assert!(page.starts_with("\u{feff}---\r\nstatus: open\r\n---\r\n"), "{page:?}");
-    assert!(page.contains("## Journal") && !page.contains("## Contents"), "{page:?}");
+    assert!(page.contains("## Contents") && page.contains("## Journal") && !page.contains("Next Steps"), "{page:?}");
     assert!(t.f.doc_dir.join("New one.assets").is_dir());
     assert_eq!(t.children_of("P").last().map(String::as_str), Some("New one"));
     t.read_pages();

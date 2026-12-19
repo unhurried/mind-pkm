@@ -91,8 +91,7 @@ pub fn due_changes(text: &str, due: Option<NaiveDate>) -> Vec<PageChange> {
 }
 
 /// The notes of a task (lines with their depth) put under the page's
-/// `## Contents` heading, else in front of its `## Journal` heading, else at
-/// its end.
+/// `## Contents` heading, or at its end without one.
 pub fn with_notes(text: &str, notes: &[(usize, String)]) -> String {
     if notes.is_empty() {
         return text.to_string();
@@ -101,7 +100,6 @@ pub fn with_notes(text: &str, notes: &[(usize, String)]) -> String {
     let block: String = notes.iter().map(|(depth, line)| format!("{}* {line}{eol}", "  ".repeat(*depth))).collect();
     let mut offset = 0;
     let mut lines = text.split_inclusive('\n').peekable();
-    let mut journal = None;
     while let Some(line) = lines.next() {
         if line.trim_end() == "## Contents" {
             offset += line.len();
@@ -110,13 +108,7 @@ pub fn with_notes(text: &str, notes: &[(usize, String)]) -> String {
             }
             return format!("{}{block}{eol}{}", &text[..offset], &text[offset..]);
         }
-        if journal.is_none() && line.trim_end() == JOURNAL_HEADING {
-            journal = Some(offset);
-        }
         offset += line.len();
-    }
-    if let Some(at) = journal {
-        return format!("{}{block}{eol}{}", &text[..at], &text[at..]);
     }
     let lead = if text.is_empty() || text.ends_with('\n') { "" } else { eol };
     format!("{text}{lead}{eol}{block}")
@@ -463,9 +455,12 @@ mod tests {
     }
 
     #[test]
-    fn notes_go_in_front_of_the_journal_without_contents() {
-        let notes = [(0, "ask Bob first".to_string())];
-        let page = "---\nstatus: open\n---\n## Journal\n\n### 26/12/20\n";
-        assert_eq!(with_notes(page, &notes), "---\nstatus: open\n---\n* ask Bob first\n\n## Journal\n\n### 26/12/20\n");
+    fn the_notes_of_a_converted_item_go_under_contents_of_the_template() {
+        let template = made_task(crate::markdown::page::strip_bom(crate::pkm::commands::TASK_TEMPLATE), None);
+        let page = with_notes(&template, &[(0, "ask Bob first".to_string())]);
+        assert_eq!(
+            page,
+            "---\r\nstatus: open\r\n---\r\n## Contents\r\n\r\n* ask Bob first\r\n\r\n## Journal\r\n\r\n### ${today}\r\n\r\n* \r\n"
+        );
     }
 }

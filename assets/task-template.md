@@ -1,4 +1,6 @@
-﻿## Journal
+﻿## Contents
+
+## Journal
 
 ### ${today}
 
