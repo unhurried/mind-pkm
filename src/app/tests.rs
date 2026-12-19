@@ -451,6 +451,28 @@ fn started_with_a_markdown_file_it_uses_the_built_in_editor_even_when_it_is_turn
 }
 
 #[test]
+fn opening_a_task_page_makes_its_journal_ready_for_today() {
+    let dir = tempfile::tempdir().unwrap();
+    let (task, plain) = (dir.path().join("Task.md"), dir.path().join("Plain.md"));
+    let page = "\u{feff}---\r\nstatus: open\r\n---\r\n\r\n## Journal\r\n\r\n### 20/01/02\r\n\r\n* \r\n\r\n### 20/01/01\r\n\r\n* did it\r\n";
+    std::fs::write(&task, page).unwrap();
+    std::fs::write(&plain, "## Journal\n\n### 20/01/02\n\n* \n").unwrap();
+    let mut app = App::new(remove_in_temp);
+    let _ = app.start(Some(task.clone()), super::INITIAL_WINDOW);
+    let today = chrono::Local::now().format("%y/%m/%d");
+    let expected = format!(
+        "\u{feff}---\r\nstatus: open\r\n---\r\n\r\n## Journal\r\n\r\n### {today}\r\n\r\n* \r\n\r\n### 20/01/01\r\n\r\n* did it\r\n"
+    );
+    assert_eq!(std::fs::read_to_string(&task).unwrap(), expected);
+    let editor = app.editors.values().find(|e| e.page.path() == task).unwrap();
+    assert!(editor.page.text().contains(&format!("### {today}")) && !editor.page.text().contains("20/01/02"));
+    assert!(!editor.page.is_dirty(), "opening is no unsaved change");
+    // A page that is no task page is only opened.
+    let _ = app.open_in_editor(&plain);
+    assert_eq!(std::fs::read_to_string(&plain).unwrap(), "## Journal\n\n### 20/01/02\n\n* \n");
+}
+
+#[test]
 fn started_with_a_markdown_file_that_cannot_be_opened_it_starts_as_usual_and_says_why() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::new(remove_in_temp);

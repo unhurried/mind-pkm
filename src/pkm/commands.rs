@@ -8,6 +8,9 @@ use chrono::NaiveDate;
 
 /// The page template shipped with the application.
 pub const DEFAULT_TEMPLATE: &str = include_str!("../../assets/template.md");
+/// The template of a task page (to be preceded by its front matter): the
+/// journal, without the Contents chapter.
+pub const TASK_TEMPLATE: &str = include_str!("../../assets/task-template.md");
 
 const UNLINKED_NODE_NAME: &str = "unlinked";
 
@@ -543,8 +546,21 @@ mod tests {
         assert!(f.doc_dir.join("My Page.assets").is_dir());
         let text = read_page(&page).unwrap();
         assert!(text.starts_with("## Contents\r\n"));
-        assert!(text.contains("### 24/05/10"));
+        assert!(text.contains("### Next Steps"));
+        assert!(!text.contains("Journal") && !text.contains("### 24/05/10"), "{text:?}");
         assert_eq!(doc_type(&f.map, n, &f.doc_dir), Some(DocType::Page));
+    }
+
+    #[test]
+    fn a_task_page_template_has_a_journal_for_today_and_no_contents() {
+        let mut f = Fixture::new();
+        let root = f.map.root();
+        let n = f.add_child(root, "My Task");
+        let template = crate::pkm::taskpage::made_task(strip_bom(TASK_TEMPLATE), None);
+        let page = new_page(&mut f.map, n, &template, today()).unwrap();
+        let text = read_page(&page).unwrap();
+        assert_eq!(text, "---\r\nstatus: open\r\n---\r\n## Journal\r\n\r\n### 24/05/10\r\n\r\n* \r\n");
+        assert!(crate::pkm::taskpage::read(&text).is_some());
     }
 
     #[test]

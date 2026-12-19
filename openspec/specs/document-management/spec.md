@@ -120,7 +120,7 @@ New Page SHALL, for each selected node, create `<docDir>/<text>.md` from the bui
 
 #### Scenario: New page
 - **WHEN** node `Weekly Review` is selected and F9 is pressed on 2024-05-10
-- **THEN** `Weekly Review.md` is created starting with `## Contents` (no link to its assets directory) and containing a `### 24/05/10` journal heading, `Weekly Review.assets/` exists, the node links the page, and the page opens in an editor window
+- **THEN** `Weekly Review.md` is created starting with `## Contents` and `### Next Steps` (no link to its assets directory) and without a `## Journal` chapter or a dated chapter, `Weekly Review.assets/` exists, the node links the page, and the page opens in an editor window
 
 ### Requirement: New Directory (F10)
 New Directory SHALL, for each selected node, create `<docDir>/<text>/`, link the node to it and open it, and report `directory already exists.` when it exists.

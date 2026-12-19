@@ -244,6 +244,10 @@ impl App {
         if let Some((&id, _)) = self.editors.iter().find(|(_, e)| crate::paths::key(e.page.path()) == key) {
             return Ok(window::gain_focus(id));
         }
+        // A task page's journal is made ready for today before it is read.
+        if let Err(e) = pkm::taskpage::open_journal(path, chrono::Local::now().date_naive()) {
+            crate::error_log::write(&format!("failed to tidy the journal of {}: {e}", path.display()));
+        }
         let mut editor = Editor::open(path, &self.editor_prefs)?;
         let (id, opened) = window::open(window_settings(self.editor_prefs.window, None, false));
         editor.window = Some(id);

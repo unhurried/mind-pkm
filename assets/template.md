@@ -3,9 +3,3 @@
 ### Next Steps
 
 * 
-
-## Journal
-
-### ${today}
-
-* 
