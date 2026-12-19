@@ -4,11 +4,11 @@ use super::dialog::{ConfirmAction, InputAction};
 use super::file::{AfterUnsaved, FileAction};
 use super::node_edit::EditFor;
 use super::ui::zoom_step;
-use super::{App, MapMsg, Message, blocking, settings, viewport};
+use super::{App, MapMsg, Message, blocking, viewport};
 use crate::markdown::page::strip_bom;
 use crate::mindmap::{MindMap, NodeId, Subtree};
 use crate::paths;
-use crate::pkm::commands::{self, EditKind};
+use crate::pkm::commands::{self, DEFAULT_TEMPLATE, EditKind};
 use crate::pkm::filter::FILTER_HELP_MESSAGE;
 use crate::pkm::{self, next_steps, taskpage};
 use chrono::Local;
@@ -405,8 +405,8 @@ impl App {
         let Some(doc) = &mut self.doc else { return Task::none() };
         let pages = kind != NewDoc::Directory;
         let template = match kind {
-            NewDoc::TaskPage => taskpage::made_task(strip_bom(&settings::page_template()), None),
-            _ => settings::page_template(),
+            NewDoc::TaskPage => taskpage::made_task(strip_bom(DEFAULT_TEMPLATE), None),
+            _ => DEFAULT_TEMPLATE.to_string(),
         };
         let today = Local::now().date_naive();
         let selection = doc.sorted_selection();

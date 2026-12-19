@@ -6,8 +6,7 @@ use super::*;
 use crate::mindmap::ICON_CHECKMARK;
 use chrono::NaiveDate;
 
-/// The page template shipped with the application; a `template.md` in the
-/// configuration directory takes its place (see `crate::app::settings`).
+/// The page template shipped with the application.
 pub const DEFAULT_TEMPLATE: &str = include_str!("../../assets/template.md");
 
 const UNLINKED_NODE_NAME: &str = "unlinked";
@@ -194,9 +193,7 @@ pub fn new_page_file(doc_dir: &Path, name: &str, template: &str, today: NaiveDat
         return Err("page assets directory already exists.".into());
     }
     let template = strip_bom(template);
-    let text = template
-        .replace("${page_assets_name}", &paths::file_name(&assets))
-        .replace("${today}", &today.format(DATE_FORMAT).to_string());
+    let text = template.replace("${today}", &today.format(DATE_FORMAT).to_string());
     let mut builder = tempfile::Builder::new();
     builder.prefix(".mind-pkm-");
     #[cfg(unix)]
@@ -545,7 +542,7 @@ mod tests {
         let page = new_page(&mut f.map, n, DEFAULT_TEMPLATE, today()).unwrap();
         assert!(f.doc_dir.join("My Page.assets").is_dir());
         let text = read_page(&page).unwrap();
-        assert!(text.starts_with("[assets](My Page.assets)\r\n"));
+        assert!(text.starts_with("## Contents\r\n"));
         assert!(text.contains("### 24/05/10"));
         assert_eq!(doc_type(&f.map, n, &f.doc_dir), Some(DocType::Page));
     }

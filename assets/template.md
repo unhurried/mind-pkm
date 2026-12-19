@@ -1,6 +1,4 @@
-﻿[assets](${page_assets_name})
-
-## Contents
+﻿## Contents
 
 ### Next Steps
 

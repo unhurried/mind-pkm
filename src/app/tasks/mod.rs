@@ -20,7 +20,7 @@ use super::ui::{self, ContextEntry};
 use super::view::{MAP_MENU, MENUS, NODE_MENU};
 use super::{App, MapContextMenu, MapMsg, MenuOf, Message, blocking, editor, settings};
 use crate::mindmap::{MindMap, NodeId};
-use crate::pkm::commands;
+use crate::pkm::commands::{self, DEFAULT_TEMPLATE};
 use crate::pkm::next_steps::{self, PageSteps, TaskPage};
 use crate::pkm::steps::{self, CannotChange, PageChange, PageEdit, Step};
 use crate::pkm::taskpage::{self, Status, TaskState};
@@ -1261,7 +1261,7 @@ impl App {
             return Task::none();
         }
         let Some(doc_dir) = self.doc_dir(true) else { return Task::none() };
-        let template = taskpage::made_task(markdown::page::strip_bom(&settings::page_template()), None);
+        let template = taskpage::made_task(markdown::page::strip_bom(DEFAULT_TEMPLATE), None);
         let today = Local::now().date_naive();
         let Some(doc) = &mut self.doc else { return Task::none() };
         let made = doc.try_change(|map| {
@@ -1362,8 +1362,7 @@ impl App {
             notes.insert(0, (0, title));
         }
         let today = Local::now().date_naive();
-        let template =
-            taskpage::made_task(markdown::page::strip_bom(&settings::page_template()), pkm::due_date_of(&item.item));
+        let template = taskpage::made_task(markdown::page::strip_bom(DEFAULT_TEMPLATE), pkm::due_date_of(&item.item));
         let template = taskpage::with_notes(&template, &notes);
         if let Err(e) = commands::new_page_file(&doc_dir, name, &template, today) {
             self.message(e);

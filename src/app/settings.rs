@@ -2,20 +2,17 @@
 //! `%APPDATA%\mind-pkm\`): `settings.txt` remembers the last opened map,
 //! the window's size and position and the page editor's settings (`key=value`
 //! lines), `views.txt` how each map was last shown (zoom, scroll position,
-//! selection), an optional `template.md` replaces the built-in New Page
-//! template and an optional `export.css` the style sheet of exported pages. A
+//! selection) and an optional `export.css` the style sheet of exported pages. A
 //! file missing there is read from the directory used under the application's
 //! former name, `freeplane-pkm`. Tests never touch these files.
 
 use super::tasks::TaskList;
 use crate::paths;
-use crate::pkm::commands::DEFAULT_TEMPLATE;
 use iced::{Point, Size};
 use std::path::{Path, PathBuf};
 
 const LEGACY_APP_DIR_NAME: &str = "freeplane-pkm";
 const SETTINGS_FILE_NAME: &str = "settings.txt";
-const TEMPLATE_FILE_NAME: &str = "template.md";
 const VIEWS_FILE_NAME: &str = "views.txt";
 const LAST_FILE_KEY: &str = "last_file=";
 const WINDOW_KEY: &str = "window=";
@@ -281,13 +278,6 @@ pub fn image_options() -> ImageOptions {
 /// The user's style sheet for exported pages, if any.
 pub fn export_css() -> Option<String> {
     read_text(EXPORT_CSS_FILE_NAME)
-}
-
-/// The New Page template: the user's `template.md` if there is one, else the built-in one.
-pub fn page_template() -> String {
-    read(TEMPLATE_FILE_NAME)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_else(|| DEFAULT_TEMPLATE.to_string())
 }
 
 #[cfg(test)]

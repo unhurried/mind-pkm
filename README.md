@@ -106,7 +106,7 @@ The PKM menu holds the commands of the former add-on, with the same function key
 - **Filter**: `a` shows all nodes, `t` the ToDo list, `d` the items due today or overdue, any other text the nodes containing it (case-insensitive); an empty command hides archived nodes and `root > ToDo` (the default). Cancel keeps the current filter.
 - **Toggle Checkmark**: toggles Freeplane's checkmark icon.
 - **Add to ToDo**: copies the selected items (children of page nodes) to the top of `root > ToDo` as `<item> (<page>)`, linked to the page. The selection stays; the status bar tells how many were added.
-- **New Page**: creates `<docDir>/<text>.md` from the page template and the page's `.assets` directory, links the node to it and opens the page in the editor. The built-in template can be replaced by a `template.md` in `%APPDATA%\mind-pkm\` (`${page_assets_name}` and `${today}` are substituted). Settings left in `%APPDATA%\freeplane-pkm\` by versions under the former name are still read.
+- **New Page**: creates `<docDir>/<text>.md` from the page template and the page's `.assets` directory, links the node to it and opens the page in the editor. The page starts with `## Contents` and a journal heading for today (`${today}`, as `yy/MM/dd`); the assets directory is shown in the assets pane (Ctrl+D). Settings left in `%APPDATA%\freeplane-pkm\` by versions under the former name are still read.
 - **New Directory**: creates `<docDir>/<text>/`, links the node to it and opens it.
 - **Delete**: deletes the selected nodes, after one confirmation listing them all, and moves the files of page and directory nodes to the Recycle Bin (where they can be restored from); any other node is deleted without touching files. A page or directory whose files can't be moved there keeps its node. It never touches the document directory itself or anything outside it. Open editors of deleted pages are saved first and close.
 - **Delete without Confirmation**: Delete, but without the confirmation (hold Ctrl with F11 or Delete).
@@ -174,7 +174,7 @@ status: open        # open / done / cancelled
 due: 26/12/20       # optional, yy/MM/dd
 done: 26/12/25      # when it was completed or cancelled; set by the app
 ---
-[assets](My Task.assets)
+## Contents
 ```
 
 Make one with **PKM → New Task Page** (like New Page, from the page template with the front matter in front of it), **PKM → Make Task** (adds the front matter to the selected pages) or the Tasks view's New Task Page and Convert to Task Page. A page stays a task page; a task page below a page node (any node, also of another task page) is listed with that page's tasks, so tasks of any depth can be kept. Completing, cancelling and dating a task page write its front matter and nothing else; everything else in the page, also other keys, comments and line endings, stays as it is. Pages written by hand are task pages as soon as they have a `status` (any other value than `done` and `cancelled` counts as open).
