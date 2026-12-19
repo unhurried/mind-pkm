@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.45.0](https://github.com/unhurried/mind-pkm/compare/v0.44.0...v0.45.0) (2026-12-19)
+
+### Features
+
+* feat(pages): drop the Journal from new pages and the Contents from new task pages, and tidy a task's journal on open ([3e54c9b](https://github.com/unhurried/mind-pkm/commit/3e54c9b))
+
 ## [0.44.0](https://github.com/unhurried/mind-pkm/compare/v0.43.0...v0.44.0) (2026-12-19)
 
 ### Features
