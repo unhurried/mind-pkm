@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.44.0](https://github.com/unhurried/mind-pkm/compare/v0.43.0...v0.44.0) (2026-12-19)
+
+### Features
+
+* feat(pages): remove the assets link from the page template and the custom template.md ([07a00e4](https://github.com/unhurried/mind-pkm/commit/07a00e4))
+
 ## [0.43.0](https://github.com/unhurried/mind-pkm/compare/v0.42.0...v0.43.0) (2026-12-18)
 
 ### Features
