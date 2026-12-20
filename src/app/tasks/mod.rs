@@ -506,6 +506,7 @@ impl App {
             | Command::Search
             | Command::Update
             | Command::ToggleBuiltinEditor
+            | Command::AddClaudeMd
             | Command::About
             | Command::Licenses => true,
             // They act on the view shown.

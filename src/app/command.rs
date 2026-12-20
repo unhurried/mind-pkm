@@ -8,7 +8,9 @@ use super::{App, MapMsg, Message, blocking, viewport};
 use crate::markdown::page::strip_bom;
 use crate::mindmap::{MindMap, NodeId, Subtree};
 use crate::paths;
-use crate::pkm::commands::{self, DEFAULT_TEMPLATE, EditKind, TASK_TEMPLATE};
+use crate::pkm::commands::{
+    self, AGENT_INSTRUCTIONS_FILE as CLAUDE_MD, ClaudeMd, DEFAULT_TEMPLATE, EditKind, TASK_TEMPLATE,
+};
 use crate::pkm::filter::FILTER_HELP_MESSAGE;
 use crate::pkm::{self, next_steps, taskpage};
 use chrono::Local;
@@ -64,6 +66,8 @@ pub enum Command {
     AddAssets,
     OpenAssetsDirectory,
     FindUnlinked,
+    /// Adds or updates the standard CLAUDE.md in the document directory.
+    AddClaudeMd,
     OpenExternally,
     ToggleBuiltinEditor,
     // The Tasks view
@@ -313,6 +317,10 @@ impl App {
                 }
                 Task::none()
             }
+            Command::AddClaudeMd => {
+                self.add_claude_md();
+                Task::none()
+            }
             Command::FindUnlinked => {
                 let unlinked = doc.try_change(|map| {
                     let n = commands::find_unlinked(map)?;
@@ -467,6 +475,30 @@ impl App {
     pub(super) fn doc_dir(&mut self, report: bool) -> Option<PathBuf> {
         let result = pkm::load_doc_dir(self.doc.as_ref()?.map());
         if report { self.report(result) } else { result.ok() }
+    }
+
+    /// Add / Update CLAUDE.md: writes the standard text at once when there is
+    /// no file, asks before replacing a different one.
+    fn add_claude_md(&mut self) {
+        let Some(doc_dir) = self.doc_dir(true) else { return };
+        match self.report(commands::claude_md_check(&doc_dir)) {
+            Some(ClaudeMd::Missing) => self.write_claude_md(&doc_dir, "added"),
+            Some(ClaudeMd::UpToDate) => self.status.set(format!("{CLAUDE_MD} is up to date")),
+            Some(ClaudeMd::Differs) => self.ask(
+                format!(
+                    "{CLAUDE_MD} already exists in the document directory.\nReplace it with the standard one of Mind PKM? Changes made to it will be lost."
+                ),
+                ConfirmAction::ReplaceClaudeMd(doc_dir),
+            ),
+            None => {}
+        }
+    }
+
+    /// Writes the standard CLAUDE.md and tells what was done (`verb`).
+    pub(super) fn write_claude_md(&mut self, doc_dir: &Path, verb: &str) {
+        if self.report(commands::claude_md_write(doc_dir)).is_some() {
+            self.status.set(format!("{verb} {CLAUDE_MD}"));
+        }
     }
 
     /// Refreshes the Next Steps children and the search index in the background.

@@ -97,6 +97,7 @@ The PKM menu holds the commands of the former add-on, with the same function key
 | | Add Assets |
 | | Open Assets Directory |
 | | Find Unlinked |
+| | Add / Update CLAUDE.md |
 | | Open Externally |
 | | Use Built-in Editor |
 
@@ -113,6 +114,7 @@ The PKM menu holds the commands of the former add-on, with the same function key
 - **Update Next Steps and Search Index**: syncs the list items under each page's `### Next Steps` heading into the page node's first children (children that link a file or another node, such as the node of a page below it, are kept after them), drops the ToDo items whose task is gone from their page, fills ToDo > Due Today / Past Due, and updates the search index. This also runs automatically every few minutes while the map is being changed.
 - **Add Assets**: creates the page's `.assets` directory and links it from the top of the page (an open editor of the page is saved first and shows the link afterwards).
 - **Find Unlinked**: lists the pages, directories and orphaned `.assets` directories of the document directory that no node links, under `root > unlinked`.
+- **Add / Update CLAUDE.md**: writes Mind PKM's standard `CLAUDE.md` into the document directory, for AI agents such as Claude Code: the layout of the directory, the page format, how the map links pages, directories and tasks, and the rules for editing without breaking them. Without a `CLAUDE.md` it is written at once; a different one is replaced after a question (changes made to it are lost, so keep your own rules in `.claude/CLAUDE.md` or `CLAUDE.local.md`). It works in the Tasks view too.
 - **Open Externally**: opens the selected pages (and directories) with the application Windows associates with them, whatever editor Open uses.
 - **Use Built-in Editor**: checked by default; unchecked, Open, New Page, search results and link markers open pages with the default application (as versions before 0.12 did). The choice is remembered.
 

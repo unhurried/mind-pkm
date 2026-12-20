@@ -1223,3 +1223,55 @@ fn the_node_grows_with_its_text_and_is_shown_despite_the_filter() {
     send(&mut app, MapMsg::Escape);
     assert!(!map(&app).exists(n) || !app.doc.as_ref().unwrap().layout().contains(n));
 }
+
+#[test]
+fn add_claude_md_writes_at_once_asks_before_replacing_and_keeps_on_no() {
+    let f = Fixture::new();
+    let mut app = app_with(f.map.clone());
+    let file = f.doc_dir.join("CLAUDE.md");
+    let standard = crate::pkm::commands::AGENT_INSTRUCTIONS.as_bytes();
+
+    // None yet: written without a question.
+    send(&mut app, MapMsg::Command(Command::AddClaudeMd));
+    assert!(app.dialogs.is_empty());
+    assert_eq!(std::fs::read(&file).unwrap(), standard);
+    assert_eq!(app.status.text(), "added CLAUDE.md");
+
+    // Up to date: nothing to ask.
+    app.status.clear();
+    send(&mut app, MapMsg::Command(Command::AddClaudeMd));
+    assert!(app.dialogs.is_empty());
+    assert_eq!(app.status.text(), "CLAUDE.md is up to date");
+
+    // Another text: asked; No keeps it.
+    std::fs::write(&file, "my rules").unwrap();
+    send(&mut app, MapMsg::Command(Command::AddClaudeMd));
+    assert!(
+        matches!(app.dialogs.front(), Some(Dialog::Confirm { text, .. }) if text.contains("Changes made to it will be lost"))
+    );
+    send(&mut app, MapMsg::DialogCancel);
+    assert!(app.dialogs.is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "my rules");
+
+    // Yes replaces it.
+    send(&mut app, MapMsg::Command(Command::AddClaudeMd));
+    send(&mut app, MapMsg::DialogOk);
+    assert_eq!(std::fs::read(&file).unwrap(), standard);
+    assert_eq!(app.status.text(), "updated CLAUDE.md");
+}
+
+#[test]
+fn add_claude_md_reports_a_missing_document_directory_and_works_in_the_tasks_view() {
+    let mut f = Fixture::new();
+    let mut app = app_with(f.map.clone());
+    send(&mut app, MapMsg::Command(Command::ShowTasks));
+    send(&mut app, MapMsg::Command(Command::AddClaudeMd));
+    assert!(f.doc_dir.join("CLAUDE.md").exists());
+
+    let config = f.map.children(f.map.root())[0];
+    let value = f.map.children(f.map.children(config)[0])[0];
+    f.map.set_text(value, &f.dir.path().join("gone").to_string_lossy());
+    let mut app = app_with(f.map.clone());
+    send(&mut app, MapMsg::Command(Command::AddClaudeMd));
+    assert!(matches!(app.dialogs.front(), Some(Dialog::Message(m)) if m == "document directory is missing."));
+}

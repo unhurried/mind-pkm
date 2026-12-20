@@ -1,2 +1,3 @@
 assets/template.md -text
 assets/task-template.md -text
+assets/agent-instructions.md text eol=lf

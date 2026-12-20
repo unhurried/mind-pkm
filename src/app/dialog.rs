@@ -10,6 +10,7 @@ use crate::pkm::{DocType, filter::Filter};
 use chrono::Local;
 use iced::Task;
 use iced::widget::operation;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub enum Dialog {
@@ -37,6 +38,8 @@ pub enum ConfirmAction {
     CancelTasks(Vec<TaskId>),
     /// Takes these tasks out of root > ToDo.
     RemoveTasks(Vec<NodeId>),
+    /// Replaces the CLAUDE.md of this document directory.
+    ReplaceClaudeMd(PathBuf),
 }
 
 /// What an input dialog's value is for.
@@ -107,6 +110,10 @@ impl App {
                 ConfirmAction::DeleteDocs(targets) => self.delete_docs(&targets),
                 ConfirmAction::CompleteTasks(ids) => self.complete_tasks(ids, true),
                 ConfirmAction::CancelTasks(ids) => self.finish_tasks(ids, true, true),
+                ConfirmAction::ReplaceClaudeMd(doc_dir) => {
+                    self.write_claude_md(&doc_dir, "updated");
+                    Task::none()
+                }
                 ConfirmAction::RemoveTasks(nodes) => {
                     self.remove_tasks(nodes, true);
                     Task::none()

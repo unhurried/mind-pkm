@@ -170,6 +170,7 @@ pub const MENUS: &[Menu<Command>] = &[
             ("Add Assets", "", Command::AddAssets),
             ("Open Assets Directory", "", Command::OpenAssetsDirectory),
             ("Find Unlinked", "", Command::FindUnlinked),
+            ("Add / Update CLAUDE.md", "", Command::AddClaudeMd),
             ("Open Externally", "", Command::OpenExternally),
             ("Use Built-in Editor", "", Command::ToggleBuiltinEditor),
         ],

@@ -12,6 +12,12 @@ pub const DEFAULT_TEMPLATE: &str = include_str!("../../assets/template.md");
 /// journal, without the Contents chapter.
 pub const TASK_TEMPLATE: &str = include_str!("../../assets/task-template.md");
 
+/// The standard `CLAUDE.md` for a document directory, written by Add / Update
+/// CLAUDE.md: UTF-8, LF, no byte-order mark.
+pub const AGENT_INSTRUCTIONS: &str = include_str!("../../assets/agent-instructions.md");
+/// Its file name, directly in the document directory.
+pub const AGENT_INSTRUCTIONS_FILE: &str = "CLAUDE.md";
+
 const UNLINKED_NODE_NAME: &str = "unlinked";
 
 fn checked_path(path: &Path, root: &Path) -> Result<PathBuf, String> {
@@ -501,6 +507,52 @@ pub fn find_unlinked(map: &mut MindMap) -> Result<NodeId, String> {
     Ok(unlinked)
 }
 
+// --- Add / Update CLAUDE.md ---
+
+/// What the document directory holds under the name `CLAUDE.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeMd {
+    Missing,
+    /// Holds exactly the standard text.
+    UpToDate,
+    /// Something else (a link is not read: it may lead out of the directory).
+    Differs,
+}
+
+/// Looks at `<doc_dir>/CLAUDE.md` without changing anything.
+pub fn claude_md_check(doc_dir: &Path) -> Result<ClaudeMd, String> {
+    let file = doc_dir.join(AGENT_INSTRUCTIONS_FILE);
+    let metadata = match std::fs::symlink_metadata(&file) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ClaudeMd::Missing),
+        Err(e) => return Err(format!("could not read {AGENT_INSTRUCTIONS_FILE}: {e}")),
+    };
+    if metadata.is_dir() {
+        return Err(format!("{AGENT_INSTRUCTIONS_FILE} is a directory."));
+    }
+    if !metadata.is_file() {
+        return Ok(ClaudeMd::Differs);
+    }
+    let current = std::fs::read(&file).map_err(|e| format!("could not read {AGENT_INSTRUCTIONS_FILE}: {e}"))?;
+    Ok(if current == AGENT_INSTRUCTIONS.as_bytes() { ClaudeMd::UpToDate } else { ClaudeMd::Differs })
+}
+
+/// Writes the standard text to `<doc_dir>/CLAUDE.md`, replacing what is there.
+/// It goes through a file of the same directory that is then renamed, so a
+/// failure keeps the old file and a link of that name is replaced, never followed.
+pub fn claude_md_write(doc_dir: &Path) -> Result<(), String> {
+    // A directory of that name is an error, whoever asks.
+    claude_md_check(doc_dir)?;
+    let file = doc_dir.join(AGENT_INSTRUCTIONS_FILE);
+    let temporary = doc_dir.join(format!(".{AGENT_INSTRUCTIONS_FILE}.tmp"));
+    let result = std::fs::write(&temporary, AGENT_INSTRUCTIONS).and_then(|()| std::fs::rename(&temporary, &file));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("could not write {AGENT_INSTRUCTIONS_FILE}: {e}"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testutil::Fixture;
@@ -982,5 +1034,67 @@ mod tests {
         assert!(f.map.has_icon(a, ICON_CHECKMARK));
         toggle_checkmark(&mut f.map, &[a]);
         assert!(!f.map.has_icon(a, ICON_CHECKMARK));
+    }
+
+    #[test]
+    fn agent_instructions_are_plain_general_text() {
+        let text = AGENT_INSTRUCTIONS;
+        assert!(!text.starts_with('\u{feff}'), "no byte-order mark");
+        assert!(!text.contains('\r'), "LF line endings");
+        assert!(text.ends_with('\n') && !text.ends_with("\n\n"));
+        // Nothing of one machine: no home directory, drive letter or WSL path.
+        for needle in ["/home/", "/mnt/", "C:\\", "C:/", "%APPDATA%"] {
+            assert!(!text.contains(needle), "{needle}");
+        }
+        // It describes the page headings the application makes.
+        for heading in DEFAULT_TEMPLATE.lines().chain(TASK_TEMPLATE.lines()).map(|l| l.trim_start_matches('\u{feff}')) {
+            if heading.starts_with("## ") || heading.starts_with("### Next") {
+                assert!(text.contains(heading), "the text does not mention {heading}");
+            }
+        }
+    }
+
+    #[test]
+    fn claude_md_is_added_replaced_and_found_up_to_date() {
+        let f = Fixture::new();
+        let file = f.doc_dir.join("CLAUDE.md");
+        assert_eq!(claude_md_check(&f.doc_dir).unwrap(), ClaudeMd::Missing);
+        claude_md_write(&f.doc_dir).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), AGENT_INSTRUCTIONS.as_bytes());
+        assert_eq!(claude_md_check(&f.doc_dir).unwrap(), ClaudeMd::UpToDate);
+        std::fs::write(&file, "my own rules\r\n").unwrap();
+        assert_eq!(claude_md_check(&f.doc_dir).unwrap(), ClaudeMd::Differs);
+        claude_md_write(&f.doc_dir).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), AGENT_INSTRUCTIONS.as_bytes());
+        // Nothing is left beside it.
+        let names: Vec<_> = std::fs::read_dir(&f.doc_dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["CLAUDE.md"]);
+    }
+
+    #[test]
+    fn claude_md_as_a_directory_is_an_error_and_kept() {
+        let f = Fixture::new();
+        let dir = f.doc_dir.join("CLAUDE.md");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("keep.txt"), "x").unwrap();
+        let error = "CLAUDE.md is a directory.";
+        assert_eq!(claude_md_check(&f.doc_dir).unwrap_err(), error);
+        assert_eq!(claude_md_write(&f.doc_dir).unwrap_err(), error);
+        assert!(dir.join("keep.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_md_link_is_replaced_not_followed() {
+        let f = Fixture::new();
+        let outside = f.dir.path().join("outside.md");
+        std::fs::write(&outside, "outside").unwrap();
+        let file = f.doc_dir.join("CLAUDE.md");
+        std::os::unix::fs::symlink(&outside, &file).unwrap();
+        assert_eq!(claude_md_check(&f.doc_dir).unwrap(), ClaudeMd::Differs);
+        claude_md_write(&f.doc_dir).unwrap();
+        assert!(!std::fs::symlink_metadata(&file).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&file).unwrap(), AGENT_INSTRUCTIONS.as_bytes());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside");
     }
 }
