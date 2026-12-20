@@ -108,10 +108,9 @@ impl Test {
             Heading::PastDue => "Past Due".to_string(),
             Heading::DueToday => "Due Today".into(),
             Heading::ToDo => "ToDo".into(),
-            Heading::Page(p) => p.clone(),
             Heading::Others => "Others".into(),
         };
-        let sections = self.app.tasks.sections().unwrap_or_default();
+        let sections = self.app.tasks.sections();
         sections
             .iter()
             .flat_map(|s| {
@@ -123,7 +122,7 @@ impl Test {
 
     /// The task shown with this text.
     fn id(&self, text: &str) -> TaskId {
-        let sections = self.app.tasks.sections().unwrap();
+        let sections = self.app.tasks.sections();
         let found = sections.iter().flat_map(|s| &s.tasks).find(|t| t.text == text);
         found.unwrap_or_else(|| panic!("no task {text}: {:?}", self.rows())).id.clone()
     }
@@ -223,7 +222,7 @@ fn ctrl_t_switches_there_and_back() {
     t.app.doc.as_mut().unwrap().select(vec![p]);
     t.ctrl("t");
     assert!(t.app.tasks.shown);
-    assert_eq!(t.rows(), ["# Past Due (0)", "# Due Today (0)", "# ToDo (3)", "first", "step A", "step B"]);
+    assert_eq!(t.rows().len(), 10);
     t.ctrl("t");
     assert!(!t.app.tasks.shown);
     assert_eq!(t.app.doc.as_ref().unwrap().selection(), &[p]);
@@ -260,25 +259,37 @@ fn map_commands_do_nothing_in_the_tasks_view_and_task_commands_nothing_on_the_ma
 }
 
 #[test]
-fn a_new_map_starts_with_its_own_lists() {
+fn a_new_map_starts_with_its_own_list() {
     let mut t = with_todo();
-    t.msg(TaskMsg::List(TaskList::All));
     t.click("step B");
     let _ = t.app.set_doc(crate::pkm::new_map("other", "docs"), None);
     // The view stays the one shown.
-    assert!(t.app.tasks.shown && t.app.tasks.list == TaskList::All);
+    assert!(t.app.tasks.shown);
     assert_eq!((t.rows(), t.selected()), (vec![], vec![]));
 }
 
 // --- Keeping the lists current ---
 
 #[test]
-fn all_next_steps_lists_every_item_and_marks_those_in_todo() {
-    let mut t = with_todo();
-    t.msg(TaskMsg::List(TaskList::All));
-    assert_eq!(t.rows(), ["# P (5)", "step A", "step B", "step C", "step D", "step E"]);
-    let in_todo: Vec<bool> = t.app.tasks.sections().unwrap()[0].tasks.iter().map(|t| t.in_todo).collect();
-    assert_eq!(in_todo, [true, true, false, false, false]);
+fn others_lists_the_items_that_are_not_in_todo() {
+    let t = with_todo();
+    assert_eq!(
+        t.rows(),
+        [
+            "# Past Due (0)",
+            "# Due Today (0)",
+            "# ToDo (3)",
+            "first",
+            "step A",
+            "step B",
+            "# Others (3)",
+            "step C",
+            "step D",
+            "step E"
+        ]
+    );
+    let ids: Vec<bool> = t.app.tasks.sections()[3].tasks.iter().map(|t| matches!(t.id, TaskId::Item(_))).collect();
+    assert_eq!(ids, [true, true, true]);
 }
 
 #[test]
@@ -339,7 +350,6 @@ fn pages_read_before_a_change_are_not_taken() {
 #[test]
 fn tasks_are_selected_with_the_mouse_like_nodes() {
     let mut t = with_todo();
-    t.msg(TaskMsg::List(TaskList::All));
     t.click("step B");
     t.click_with("step D", Modifiers::SHIFT);
     assert_eq!(t.selected(), ["step B", "step C", "step D"]);
@@ -368,38 +378,30 @@ fn the_arrow_keys_move_through_the_tasks() {
     t.press_with(Key::Named(Named::ArrowUp), Modifiers::SHIFT);
     assert_eq!(t.selected(), ["step A"]);
     t.press(Named::End);
-    assert_eq!(t.selected(), ["step B"]);
+    assert_eq!(t.selected(), ["step E"]);
     t.press(Named::ArrowDown);
-    assert_eq!(t.selected(), ["step B"]);
+    assert_eq!(t.selected(), ["step E"]);
     t.press(Named::Home);
     assert_eq!(t.selected(), ["first"]);
 }
 
 #[test]
 fn folded_sections_are_skipped() {
-    let mut t = test_with(&[("P", PAGE), ("Q", "### Next Steps\n* other\n")], |_| ());
-    t.msg(TaskMsg::List(TaskList::All));
-    t.click("step E");
-    t.msg(TaskMsg::HeadingClicked(Heading::Page("P".into())));
-    assert_eq!(t.selected(), ["other"]);
-    t.press(Named::ArrowUp);
-    assert_eq!(t.selected(), ["other"]);
-    t.task(T::UnfoldAll);
-    t.press(Named::ArrowUp);
-    assert_eq!(t.selected(), ["step E"]);
-    t.task(T::FoldAll);
-    assert!(t.selected().is_empty());
-}
-
-#[test]
-fn each_list_keeps_its_selection() {
     let mut t = with_todo();
     t.click("step B");
-    t.msg(TaskMsg::List(TaskList::All));
-    assert!(t.selected().is_empty());
-    t.click("step D");
-    t.msg(TaskMsg::List(TaskList::ToDo));
+    t.press(Named::ArrowDown);
+    assert_eq!(t.selected(), ["step C"]);
+    t.click("step B");
+    t.msg(TaskMsg::HeadingClicked(Heading::Others));
+    t.press(Named::ArrowDown);
     assert_eq!(t.selected(), ["step B"]);
+    t.msg(TaskMsg::HeadingClicked(Heading::Others));
+    t.press(Named::ArrowDown);
+    assert_eq!(t.selected(), ["step C"]);
+    t.task(T::FoldAll);
+    assert!(t.selected().is_empty());
+    t.task(T::UnfoldAll);
+    assert_eq!(t.rows().len(), 10);
 }
 
 // --- Opening ---
@@ -470,7 +472,6 @@ fn completing_a_task_takes_its_line_and_its_copies() {
 #[test]
 fn the_task_in_place_of_a_completed_one_is_selected() {
     let mut t = test_with(&[("P", PAGE)], |_| ());
-    t.msg(TaskMsg::List(TaskList::All));
     t.click("step B");
     t.press(Named::Space);
     assert_eq!(t.selected(), ["step C"]);
@@ -658,7 +659,6 @@ fn texts_that_make_no_task_are_refused() {
 #[test]
 fn a_reworded_item_stays_selected_in_all_next_steps() {
     let mut t = with_todo();
-    t.msg(TaskMsg::List(TaskList::All));
     t.click("step D");
     t.task(T::Edit);
     t.enter("step D later");
@@ -678,7 +678,7 @@ fn the_due_date_is_put_in_front_of_the_task() {
     t.ctrl("d");
     assert_eq!(t.enter(&soon), late);
     assert_eq!(t.text("Task"), format!("### Next Steps\n- {soon} pay the bill\n"));
-    assert_eq!(t.rows(), ["# Past Due (0)", "# Due Today (0)", "# ToDo (0)"]);
+    assert_eq!(t.rows(), ["# Past Due (0)", "# Due Today (0)", "# ToDo (0)", "# Others (1)", "pay the bill"]);
     t.ctrl("z");
     t.click("pay the bill");
     t.ctrl("d");
@@ -722,22 +722,20 @@ fn a_new_task_of_todo_is_its_first_node() {
 #[test]
 fn a_new_task_of_a_page_is_the_first_of_its_next_steps() {
     let mut t = test_with(&[("P", "### Next Steps\n- step A\n"), ("Q", "### Next Steps\n* other\n")], |_| ());
-    t.msg(TaskMsg::List(TaskList::All));
     // Nothing selected says which page.
-    t.press(Named::Insert);
-    assert!(t.app.dialogs.is_empty() && t.app.status.text().contains("page"));
-    t.msg(TaskMsg::HeadingRightClicked(Heading::Page("P".into())));
-    t.task(T::New);
+    assert!(!t.app.enabled(Command::Task(T::NewInPage)));
+    t.click("step A");
+    t.task(T::NewInPage);
     assert!(t.dialog().unwrap().contains('P'));
     t.enter("step 0");
     assert_eq!(t.text("P"), "### Next Steps\n- step 0\n- step A\n");
-    assert_eq!(t.rows(), ["# P (2)", "step 0", "step A", "# Q (1)", "other"]);
     assert_eq!(t.selected(), ["step 0"]);
+    assert_eq!(t.rows()[3..], ["# Others (3)", "step 0", "step A", "other"]);
     // Only the page changed: the map is as saved until the refresh.
     assert!(!t.dirty());
-    // Next to a selected task.
+    // Next to a selected task of another page.
     t.click("other");
-    t.press(Named::Insert);
+    t.task(T::NewInPage);
     t.enter("another");
     assert_eq!(t.text("Q"), "### Next Steps\n* another\n* other\n");
     t.ctrl("z");
@@ -746,6 +744,10 @@ fn a_new_task_of_a_page_is_the_first_of_its_next_steps() {
         (t.text("P").as_str(), t.text("Q").as_str()),
         ("### Next Steps\n- step A\n", "### Next Steps\n* other\n")
     );
+    // Insert adds to ToDo, whatever is selected.
+    t.click("other");
+    t.press(Named::Insert);
+    assert!(t.dialog().unwrap().contains("ToDo"));
 }
 
 // --- Undo ---
@@ -814,7 +816,6 @@ fn undo_on_the_map_takes_back_a_change_of_a_page_too() {
 #[test]
 fn any_item_of_a_page_can_be_added_to_todo() {
     let mut t = with_todo();
-    t.msg(TaskMsg::List(TaskList::All));
     t.click("step D");
     t.click_with("step E", Modifiers::CTRL);
     t.click_with("step A", Modifiers::CTRL);
@@ -835,10 +836,9 @@ fn removing_from_todo_leaves_the_page() {
     t.press(Named::Delete);
     assert_eq!((t.todo(), t.text("P")), (vec!["first".into(), "step B (P)".into()], PAGE.into()));
     assert_eq!(t.selected(), ["step B"]);
-    t.msg(TaskMsg::List(TaskList::All));
     assert!(t.rows().contains(&"step A".to_string()));
-    // Nothing to remove there.
-    t.click("step B");
+    // Nothing to remove from ToDo for a task of Others.
+    t.click("step C");
     t.press(Named::Delete);
     assert_eq!(t.todo(), ["first", "step B (P)"]);
 }
@@ -959,7 +959,15 @@ fn the_menu_of_a_task_offers_what_applies_to_it() {
     assert_eq!(
         menu_of("step A"),
         [
-            &["Complete", "Open Page", "Show in Map", "Edit Task...", "Due Date...", "Convert to Task Page..."][..],
+            &[
+                "Complete",
+                "Open Page",
+                "Show in Map",
+                "Edit Task...",
+                "Due Date...",
+                "Convert to Task Page...",
+                "New Task in Page...",
+            ][..],
             &moves,
             &["Remove from ToDo"],
         ]
@@ -974,6 +982,7 @@ fn the_menu_of_a_task_offers_what_applies_to_it() {
             "Edit Task...",
             "Due Date...",
             "Convert to Task Page...",
+            "New Task in Page...",
             "Add to ToDo"
         ]
     );
@@ -990,24 +999,17 @@ fn the_menu_of_a_task_offers_what_applies_to_it() {
 fn the_menus_beside_the_tasks() {
     let mut t = with_todo();
     let update = "Update Next Steps and Search Index";
+    let all = ["New Task...", "New Task Page...", "Show Done Tasks", "Fold All", "Unfold All", update];
     t.msg(TaskMsg::SpaceRightClicked);
-    assert_eq!(menu(&t), ["New Task...", "New Task Page...", "Fold All", "Unfold All", update]);
-    t.msg(TaskMsg::HeadingRightClicked(Heading::PastDue));
-    assert_eq!(menu(&t), ["New Task...", "New Task Page...", "Fold All", "Unfold All", update]);
-    t.msg(TaskMsg::List(TaskList::All));
+    assert_eq!(menu(&t), all);
+    // A heading opens the same menu (a right-click on it is one on the space).
     t.msg(TaskMsg::SpaceRightClicked);
-    assert_eq!(menu(&t), ["Show Done Tasks", "Fold All", "Unfold All", update]);
-    t.msg(TaskMsg::HeadingRightClicked(Heading::Page("P".into())));
-    assert_eq!(menu(&t), ["New Task...", "New Task Page...", "Open Page", "Show in Map", "Fold All", "Unfold All"]);
-    // They act on the page.
-    t.task(T::ShowInMap);
-    let doc = t.app.doc.as_ref().unwrap();
-    assert_eq!((t.app.tasks.shown, doc.map().text(doc.focus())), (false, "P".into()));
+    assert_eq!(menu(&t), all);
 }
 
 // --- Drawing ---
 
-/// Both lists are laid out and drawn, whatever is in them.
+/// The list is laid out and drawn, whatever is in it.
 #[test]
 fn the_view_is_drawn() {
     use crate::app::test_support::headless_renderer;
@@ -1015,13 +1017,10 @@ fn the_view_is_drawn() {
     let mut t = with_todo();
     let mut renderer = headless_renderer();
     t.click("step A");
-    for list in [TaskList::ToDo, TaskList::All] {
-        t.msg(TaskMsg::List(list));
-        for width in [400.0, 1280.0] {
-            let size = iced::Size::new(width, 800.0);
-            t.app.window_size = size;
-            let _ = UserInterface::build(t.app.map_window(), size, Cache::new(), &mut renderer);
-        }
+    for width in [400.0, 1280.0] {
+        let size = iced::Size::new(width, 800.0);
+        t.app.window_size = size;
+        let _ = UserInterface::build(t.app.map_window(), size, Cache::new(), &mut renderer);
     }
 }
 
@@ -1036,18 +1035,16 @@ fn node_named(f: &Fixture, name: &str) -> crate::mindmap::NodeId {
 
 /// Page `P`, with the node of the task page `T` below it; the lists of all tasks are shown.
 fn with_task_page() -> Test {
-    let mut t = test_with(&[("P", PAGE), ("T", TASK_PAGE)], |f| {
+    test_with(&[("P", PAGE), ("T", TASK_PAGE)], |f| {
         let (p, task) = (node_named(f, "P"), node_named(f, "T"));
         f.map.move_node(task, p, None);
-    });
-    t.msg(TaskMsg::List(TaskList::All));
-    t
+    })
 }
 
 #[test]
 fn a_task_page_is_listed_with_the_tasks_of_the_page_it_is_below() {
     let t = with_task_page();
-    assert_eq!(t.rows(), ["# P (6)", "step A", "step B", "step C", "step D", "step E", "T", "# T (1)", "inner step"]);
+    assert_eq!(t.rows()[3..], ["# Others (7)", "step A", "step B", "step C", "step D", "step E", "T", "inner step"]);
     // The refresh keeps the node of the page below its steps.
     assert_eq!(t.children_of("P"), ["step A", "step B", "step C", "step D", "step E", "T"]);
     let task = t.app.tasks.task(&t.id("T")).unwrap();
@@ -1107,7 +1104,6 @@ fn completing_a_task_page_with_open_tasks_below_asks_first() {
         f.map.move_node(task, p, None);
         f.map.move_node(sub, task, None);
     });
-    t.msg(TaskMsg::List(TaskList::All));
     t.click("T");
     t.press(Named::Space);
     assert!(t.dialog().unwrap().contains('U'), "{:?}", t.dialog());
@@ -1128,11 +1124,9 @@ fn the_due_date_of_a_task_page_is_in_its_front_matter() {
     assert_eq!(t.enter("24/05/09"), "99/01/01");
     assert_eq!(t.text("T"), TASK_PAGE.replace("99/01/01", "24/05/09"));
     // Past due: in the list ToDo.
-    t.msg(TaskMsg::List(TaskList::ToDo));
     assert_eq!(t.rows()[0..2], ["# Past Due (1)", "T"]);
     t.ctrl("z");
     assert_eq!(t.text("T"), TASK_PAGE);
-    t.msg(TaskMsg::List(TaskList::All));
     t.click("T");
     t.task(T::DueDate);
     t.enter("");
@@ -1161,13 +1155,14 @@ fn a_task_page_goes_to_todo_and_comes_out_again() {
     t.press(Named::F8);
     assert_eq!(t.todo(), ["T"]);
     t.read_pages();
-    // In ToDo it is marked and no longer added again.
+    // In ToDo it is listed there and no longer in Others, so it is not added again.
     assert!(t.app.tasks.task(&t.id("T")).unwrap().in_todo);
+    t.click("T");
     assert!(!t.app.enabled(Command::Task(T::Add)));
     // The refresh keeps the node.
     assert_eq!(t.todo(), ["T"]);
-    t.msg(TaskMsg::List(TaskList::ToDo));
-    assert_eq!(t.rows(), ["# Past Due (0)", "# Due Today (0)", "# ToDo (1)", "T"]);
+    assert_eq!(t.rows()[..4], ["# Past Due (0)", "# Due Today (0)", "# ToDo (1)", "T"]);
+    assert_eq!(t.rows().len(), 4 + 1 + 6);
     t.click("T");
     t.press(Named::Space);
     // Done: out of ToDo, the page marked.
@@ -1181,7 +1176,7 @@ fn a_task_page_goes_to_todo_and_comes_out_again() {
 #[test]
 fn a_new_task_page_is_made_below_the_page() {
     let mut t = with_task_page();
-    t.msg(TaskMsg::HeadingRightClicked(Heading::Page("P".into())));
+    t.click("step A");
     t.task(T::NewPage);
     assert!(t.dialog().unwrap().contains("below P"));
     t.enter("New one");
@@ -1194,7 +1189,7 @@ fn a_new_task_page_is_made_below_the_page() {
     assert!(t.rows().contains(&"New one".to_string()));
     assert_eq!(t.selected(), ["New one"]);
     // The name is taken.
-    t.msg(TaskMsg::HeadingRightClicked(Heading::Page("P".into())));
+    t.click("step A");
     t.task(T::NewPage);
     t.enter("New one");
     assert_eq!(t.dialog(), Some("page file already exists."));
@@ -1215,7 +1210,6 @@ fn a_new_task_page_in_todo_goes_to_the_top() {
 #[test]
 fn an_item_becomes_a_task_page_with_its_date_and_notes() {
     let mut t = with_todo();
-    t.msg(TaskMsg::List(TaskList::All));
     t.click("step A");
     t.task(T::ToPage);
     assert_eq!(t.enter("Step A page"), "step A");
@@ -1240,7 +1234,6 @@ fn a_dated_item_gives_its_date_to_the_page() {
     let date = day(3);
     let page = format!("### Next Steps\n\n* {date} pay the bill\n");
     let mut t = test_with(&[("P", &page)], |_| ());
-    t.msg(TaskMsg::List(TaskList::All));
     t.click("pay the bill");
     t.task(T::ToPage);
     assert_eq!(t.enter("Pay"), "pay the bill");

@@ -1,0 +1,12 @@
+## MODIFIED Requirements
+
+### Requirement: View kept
+The settings SHALL also hold whether the map or the Tasks view was last shown, and the next start SHALL show the same. A list chosen in an earlier version SHALL be ignored.
+
+#### Scenario: Tasks view kept
+- **WHEN** the application is closed with the Tasks view shown and started again
+- **THEN** the map opens in the Tasks view
+
+#### Scenario: Setting of an earlier version
+- **WHEN** the settings still hold the list `task_list=all` and the application is started
+- **THEN** it starts normally, and the Tasks view shows its one list

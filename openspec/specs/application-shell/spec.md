@@ -127,11 +127,15 @@ The application SHALL keep its settings in `%APPDATA%\mind-pkm\`: the last opene
 - **THEN** pages open in the dark theme
 
 ### Requirement: View kept
-The settings SHALL also hold whether the map or the Tasks view was last shown, and with which list, and the next start SHALL show the same.
+The settings SHALL also hold whether the map or the Tasks view was last shown, and the next start SHALL show the same. A list chosen in an earlier version SHALL be ignored.
 
 #### Scenario: Tasks view kept
-- **WHEN** the application is closed with the list All Tasks shown and started again
-- **THEN** the map opens in the Tasks view with that list
+- **WHEN** the application is closed with the Tasks view shown and started again
+- **THEN** the map opens in the Tasks view
+
+#### Scenario: Setting of an earlier version
+- **WHEN** the settings still hold the list `task_list=all` and the application is started
+- **THEN** it starts normally, and the Tasks view shows its one list
 
 ### Requirement: Arrow pointer
 The mouse pointer SHALL be the normal arrow everywhere in every window of the application - over the map and its nodes, the editor's text, buttons, menus, text boxes and open drop-down lists - and SHALL NOT change shape while dragging the map.

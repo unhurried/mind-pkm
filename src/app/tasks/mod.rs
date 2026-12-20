@@ -43,18 +43,9 @@ const DRAG_THRESHOLD: f32 = 4.0;
 /// How many of the lines deleted with a task the question shows.
 const MAX_LINES_SHOWN: usize = 12;
 
-/// The lists of the Tasks view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TaskList {
-    #[default]
-    ToDo,
-    All,
-}
-
 /// A message of the Tasks view.
 #[derive(Debug, Clone)]
 pub enum TaskMsg {
-    List(TaskList),
     Clicked(TaskId),
     DoubleClicked(TaskId),
     RightClicked(TaskId),
@@ -62,7 +53,6 @@ pub enum TaskMsg {
     /// A click on the name of a task's page.
     PageClicked(TaskId),
     HeadingClicked(Heading),
-    HeadingRightClicked(Heading),
     SpaceRightClicked,
     /// The pointer moved after a press on a task (until it is a drag).
     DragMove(Point),
@@ -72,7 +62,7 @@ pub enum TaskMsg {
     DragCancel,
 }
 
-/// How one of the lists is shown: what is selected, and where it is scrolled.
+/// How the list is shown: what is selected, and where it is scrolled.
 #[derive(Debug, Default)]
 struct Place {
     selection: Vec<TaskId>,
@@ -80,8 +70,6 @@ struct Place {
     focus: Option<TaskId>,
     /// Where a range selected with Shift starts.
     anchor: Option<TaskId>,
-    /// The heading selected (instead of tasks).
-    heading: Option<Heading>,
     /// The tasks shown (not folded away), as last listed.
     order: Vec<TaskId>,
     scroll: Cell<f32>,
@@ -92,7 +80,6 @@ impl Place {
         self.focus = ids.last().cloned();
         self.anchor = self.focus.clone();
         self.selection = ids;
-        self.heading = None;
     }
 
     /// Selects the tasks from the anchor to `id`.
@@ -102,7 +89,6 @@ impl Place {
             (Some(from), Some(to)) => {
                 self.selection = self.order[from.min(to)..=from.max(to)].to_vec();
                 self.focus = Some(id);
-                self.heading = None;
             }
             _ => self.select(vec![id]),
         }
@@ -120,7 +106,6 @@ impl Place {
             }
         }
         self.anchor = Some(id);
-        self.heading = None;
     }
 
     /// An item of a page has another text now: it stays selected.
@@ -172,8 +157,7 @@ struct TaskDrag {
 pub struct TaskView {
     /// Shown in place of the map.
     pub shown: bool,
-    pub list: TaskList,
-    places: [Place; 2],
+    place: Place,
     folded: HashSet<Heading>,
     /// The Next Steps of the pages as last read; None before that.
     pages: Option<Vec<PageSteps>>,
@@ -183,10 +167,10 @@ pub struct TaskView {
     pub(super) show_done: bool,
     /// Changes whenever `pages` or `task_pages` do.
     pages_version: u64,
-    /// The sections of the list shown; None when there is nothing to list yet.
-    sections: Option<Vec<Section>>,
-    /// What `sections` were made from: the map's and the pages' version, and the list.
-    listed: Option<(u64, u64, TaskList)>,
+    /// The sections of the list shown.
+    sections: Vec<Section>,
+    /// What `sections` were made from: the map's and the pages' version.
+    listed: Option<(u64, u64)>,
     /// Tasks new in the list are to be selected (those an undo brought back).
     select_new: bool,
     /// The focused task is to be scrolled into view.
@@ -204,13 +188,18 @@ pub struct TaskView {
 }
 
 impl TaskView {
-    /// For another map: the same list, nothing else kept.
+    /// For another map: the same view, nothing else kept.
     pub(super) fn for_new_map(&self) -> TaskView {
-        TaskView { shown: self.shown, list: self.list, ..TaskView::default() }
+        TaskView { shown: self.shown, ..TaskView::default() }
     }
 
-    pub(super) fn sections(&self) -> Option<&[Section]> {
-        self.sections.as_deref()
+    pub(super) fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    /// Whether the pages have been read, for the list to hold Others.
+    pub(super) fn pages_read(&self) -> bool {
+        self.pages.is_some()
     }
 
     #[cfg(test)]
@@ -219,15 +208,15 @@ impl TaskView {
     }
 
     fn place(&self) -> &Place {
-        &self.places[self.list as usize]
+        &self.place
     }
 
     fn place_mut(&mut self) -> &mut Place {
-        &mut self.places[self.list as usize]
+        &mut self.place
     }
 
     fn all_tasks(&self) -> impl Iterator<Item = &tasks::Task> {
-        self.sections.iter().flatten().flat_map(|s| &s.tasks)
+        self.sections.iter().flat_map(|s| &s.tasks)
     }
 
     fn task(&self, id: &TaskId) -> Option<&tasks::Task> {
@@ -240,24 +229,25 @@ impl TaskView {
         self.all_tasks().filter(|t| selection.contains(&t.id)).collect()
     }
 
-    /// The page whose heading is selected.
-    fn selected_page(&self) -> Option<&str> {
-        match &self.place().heading {
-            Some(Heading::Page(page)) => Some(page),
-            _ => None,
-        }
+    /// The page the focused task belongs to, when the task is listed in
+    /// Others (not in one of the sections of ToDo).
+    fn page_for_new(&self) -> Option<String> {
+        let task = self.place().focus.as_ref().and_then(|id| self.task(id))?;
+        matches!(task.id, TaskId::Item(_) | TaskId::Page(_)).then(|| task.page.clone()).flatten()
     }
 
-    /// The page a new task goes to in the list of all Next Steps.
-    fn page_for_new(&self) -> Option<String> {
-        let task = || self.place().focus.as_ref().and_then(|id| self.task(id)).and_then(|t| t.page.clone());
-        self.selected_page().map(str::to_string).or_else(task)
+    /// The page of the one selected task that is an item of a page.
+    fn page_of_item(&self) -> Option<String> {
+        match self.selected()[..] {
+            [task] => task.origin.as_ref().map(|o| o.page.clone()),
+            _ => None,
+        }
     }
 
     /// Makes the list anew if the map or what was read changed.
     pub(super) fn update_list(&mut self, doc: &Doc) {
         let map = doc.map();
-        let now = (map.version(), self.pages_version, self.list);
+        let now = (map.version(), self.pages_version);
         let select_new = std::mem::take(&mut self.select_new);
         if self.listed == Some(now) {
             return;
@@ -265,13 +255,8 @@ impl TaskView {
         self.listed = Some(now);
         let doc_dir = pkm::load_doc_dir(map).ok();
         let today = Local::now().date_naive();
-        self.sections = match self.list {
-            TaskList::ToDo => tasks::todo_list(map, doc_dir.as_deref(), &self.task_pages, today),
-            TaskList::All => self
-                .pages
-                .as_ref()
-                .map(|p| tasks::page_list(map, doc_dir.as_deref(), p, &self.task_pages, self.show_done)),
-        };
+        self.sections =
+            tasks::task_list(map, doc_dir.as_deref(), self.pages.as_deref(), &self.task_pages, self.show_done, today);
         let before: HashSet<TaskId> = self.place().order.iter().cloned().collect();
         self.relist();
         let new: Vec<TaskId> = self.place().order.iter().filter(|id| !before.contains(id)).cloned().collect();
@@ -300,22 +285,20 @@ impl TaskView {
         for steps in self.pages.iter_mut().flatten().filter(|p| p.page == old) {
             steps.page = new.into();
         }
-        for place in &mut self.places {
-            place.renamed(&TaskId::Page(old.into()), &TaskId::Page(new.into()));
-        }
+        self.place.renamed(&TaskId::Page(old.into()), &TaskId::Page(new.into()));
         self.pages_version += 1;
     }
 
     /// Takes over which tasks are shown, after the list or its folds changed.
     fn relist(&mut self) {
-        let sections = self.sections.iter().flatten();
+        let sections = self.sections.iter();
         let shown = sections.filter(|s| !self.folded.contains(&s.heading));
         let order = shown.flat_map(|s| s.tasks.iter().map(|t| t.id.clone())).collect();
         self.place_mut().relisted(order);
     }
 
     fn fold_all(&mut self, fold: bool) {
-        let headings: Vec<Heading> = self.sections.iter().flatten().map(|s| s.heading.clone()).collect();
+        let headings: Vec<Heading> = self.sections.iter().map(|s| s.heading.clone()).collect();
         for heading in headings {
             if fold {
                 self.folded.insert(heading);
@@ -340,7 +323,7 @@ impl TaskView {
         for change in changes {
             if let PageChange::Replaced { from, to } = change {
                 let id = |item: &String| TaskId::Item(PageItem { page: page.into(), item: item.clone() });
-                self.places[TaskList::All as usize].renamed(&id(from), &id(to));
+                self.place.renamed(&id(from), &id(to));
             }
         }
     }
@@ -352,17 +335,16 @@ impl TaskView {
         match cmd {
             TaskCommand::Complete => !selected.is_empty(),
             TaskCommand::Cancel => all(|t| t.task_page.as_ref().is_some_and(|p| p.status != Status::Cancelled)),
-            TaskCommand::ShowDone => self.list == TaskList::All,
-            TaskCommand::NewPage => self.list == TaskList::ToDo || self.page_for_new().is_some(),
+            TaskCommand::ShowDone | TaskCommand::NewPage | TaskCommand::New => true,
+            TaskCommand::NewInPage => self.page_of_item().is_some(),
             TaskCommand::ToPage => selected.len() == 1 && all(|t| t.origin.is_some()),
-            TaskCommand::OpenPage => self.selected_page().is_some() || all(|t| t.opens),
-            TaskCommand::ShowInMap => self.selected_page().is_some() || all(|t| t.page.is_some()),
+            TaskCommand::OpenPage => all(|t| t.opens),
+            TaskCommand::ShowInMap => all(|t| t.page.is_some()),
             TaskCommand::Edit | TaskCommand::DueDate => selected.len() == 1,
             TaskCommand::MoveToTop | TaskCommand::MoveUp | TaskCommand::MoveDown | TaskCommand::Remove => {
                 all(|t| todo_node(t).is_some())
             }
             TaskCommand::Add => all(|t| addable(t).is_some() || addable_page(t).is_some()),
-            TaskCommand::New => self.list == TaskList::ToDo || self.page_for_new().is_some(),
             TaskCommand::FoldAll | TaskCommand::UnfoldAll => true,
         }
     }
@@ -389,8 +371,8 @@ impl TaskView {
 
     fn drag_over(&mut self, over: &TaskId) {
         let Some(drag) = &mut self.drag else { return };
-        let target = self.sections.iter().flatten().flat_map(|s| &s.tasks).find(|t| t.id == *over).and_then(todo_node);
-        let order = &self.places[self.list as usize].order;
+        let target = self.sections.iter().flat_map(|s| &s.tasks).find(|t| t.id == *over).and_then(todo_node);
+        let order = &self.place.order;
         let at = |id: &TaskId| order.iter().position(|o| o == id);
         drag.target = match target {
             Some(node) if !drag.nodes.is_empty() && !drag.nodes.contains(&node) => {
@@ -430,6 +412,7 @@ const TASK_MENU: &[Option<TaskCommand>] = &[
     Some(TaskCommand::Edit),
     Some(TaskCommand::DueDate),
     Some(TaskCommand::ToPage),
+    Some(TaskCommand::NewInPage),
     None,
     Some(TaskCommand::MoveToTop),
     Some(TaskCommand::MoveUp),
@@ -437,17 +420,6 @@ const TASK_MENU: &[Option<TaskCommand>] = &[
     None,
     Some(TaskCommand::Add),
     Some(TaskCommand::Remove),
-];
-
-const PAGE_MENU: &[Option<Command>] = &[
-    Some(Command::Task(TaskCommand::New)),
-    Some(Command::Task(TaskCommand::NewPage)),
-    None,
-    Some(Command::Task(TaskCommand::OpenPage)),
-    Some(Command::Task(TaskCommand::ShowInMap)),
-    None,
-    Some(Command::Task(TaskCommand::FoldAll)),
-    Some(Command::Task(TaskCommand::UnfoldAll)),
 ];
 
 const LIST_MENU: &[Option<Command>] = &[
@@ -517,13 +489,7 @@ impl App {
             MenuOf::Task => {
                 tidy(TASK_MENU.iter().filter(|c| c.is_none_or(|c| self.tasks.applies(c))).map(|c| c.map(Command::Task)))
             }
-            MenuOf::Page => PAGE_MENU.to_vec(),
-            MenuOf::TaskList => {
-                let new = [Some(Command::Task(TaskCommand::New)), Some(Command::Task(TaskCommand::NewPage))];
-                let done = Some(Command::Task(TaskCommand::ShowDone));
-                let todo = self.tasks.list == TaskList::ToDo;
-                tidy(LIST_MENU.iter().copied().filter(|c| (!new.contains(c) || todo) && (*c != done || !todo)))
-            }
+            MenuOf::TaskList => LIST_MENU.to_vec(),
         };
         ui::context_entries(MENUS, &commands)
     }
@@ -541,13 +507,6 @@ impl App {
         }
         self.viewport.forget_size();
         self.scroll_to(self.viewport.scroll())
-    }
-
-    fn show_list(&mut self, list: TaskList) -> Task<Message> {
-        self.tasks.list = list;
-        self.tasks.drag = None;
-        settings::set_task_list(list);
-        self.scroll_tasks_back()
     }
 
     /// Scrolls the list just shown to where it was.
@@ -576,7 +535,6 @@ impl App {
             }
         }
         match msg {
-            TaskMsg::List(list) => return self.show_list(list),
             TaskMsg::Clicked(id) => self.task_clicked(id),
             TaskMsg::DoubleClicked(id) | TaskMsg::PageClicked(id) => {
                 self.tasks.drag = None;
@@ -598,18 +556,6 @@ impl App {
                     self.tasks.folded.insert(heading);
                 }
                 self.tasks.relist();
-            }
-            TaskMsg::HeadingRightClicked(heading) => {
-                let of = match heading {
-                    Heading::Page(_) => {
-                        let place = self.tasks.place_mut();
-                        place.select(Vec::new());
-                        place.heading = Some(heading);
-                        MenuOf::Page
-                    }
-                    _ => MenuOf::TaskList,
-                };
-                self.open_task_menu(of);
             }
             TaskMsg::SpaceRightClicked => self.open_task_menu(MenuOf::TaskList),
             TaskMsg::DragMove(at) => {
@@ -786,20 +732,13 @@ impl App {
             TaskCommand::Add => self.add_tasks_to_todo(),
             TaskCommand::Remove => self.remove_tasks(self.tasks.selected_in_todo(), false),
             TaskCommand::New => {
-                let page = self.tasks.page_for_new();
-                return match (self.tasks.list, page) {
-                    (TaskList::ToDo, _) => {
-                        self.open_input("New task in ToDo", String::new(), InputAction::NewTask(None))
-                    }
-                    (TaskList::All, Some(page)) => {
-                        let prompt = format!("New task of the page {page}");
-                        self.open_input(&prompt, String::new(), InputAction::NewTask(Some(page)))
-                    }
-                    (TaskList::All, None) => {
-                        self.status.set("select a task of the page to add one to.");
-                        Task::none()
-                    }
-                };
+                return self.open_input("New task in ToDo", String::new(), InputAction::NewTask(None));
+            }
+            TaskCommand::NewInPage => {
+                if let Some(page) = self.tasks.page_of_item() {
+                    let prompt = format!("New task of the page {page}");
+                    return self.open_input(&prompt, String::new(), InputAction::NewTask(Some(page)));
+                }
             }
             TaskCommand::FoldAll | TaskCommand::UnfoldAll => self.tasks.fold_all(cmd == TaskCommand::FoldAll),
         }
@@ -837,7 +776,7 @@ impl App {
         let map = doc.map();
         let doc_dir = pkm::load_doc_dir(map).ok();
         let page_of = |page: &str| doc_dir.as_ref().map(|d| page_file(d, page));
-        let mut files: Vec<PathBuf> = self.tasks.selected_page().and_then(page_of).into_iter().collect();
+        let mut files: Vec<PathBuf> = Vec::new();
         let mut urls = Vec::new();
         for task in self.tasks.selected() {
             let node = match task.id {
@@ -864,8 +803,7 @@ impl App {
     fn show_tasks_in_map(&mut self) -> Task<Message> {
         let Some(doc_dir) = self.doc_dir(true) else { return Task::none() };
         let Some(doc) = &self.doc else { return Task::none() };
-        let pages = self.tasks.selected_page().into_iter().map(str::to_string);
-        let pages = pages.chain(self.tasks.selected().into_iter().filter_map(|t| t.page.clone()));
+        let pages = self.tasks.selected().into_iter().filter_map(|t| t.page.clone());
         let mut nodes: Vec<NodeId> = pages.filter_map(|p| tasks::page_node(doc.map(), &doc_dir, &p)).collect();
         nodes.dedup();
         if nodes.is_empty() {
@@ -1191,7 +1129,7 @@ impl App {
             Ok(edit) => {
                 self.change_map_with(vec![edit], |_, _| ());
                 let id = TaskId::Item(PageItem { page: page.into(), item: text.into() });
-                self.select_task(Heading::Page(page.into()), id);
+                self.select_task(Heading::Others, id);
             }
             Err(e) => self.message(e),
         }
@@ -1233,19 +1171,10 @@ impl App {
 }
 
 impl App {
-    /// New Task Page: asks for the name; the page of the selected heading or
-    /// task is its parent (in ToDo, it goes to ToDo).
+    /// New Task Page: asks for the name; the page of the selected task in
+    /// Others is its parent (else it goes to ToDo).
     fn ask_for_task_page(&mut self) -> Task<Message> {
-        let parent = match self.tasks.list {
-            TaskList::ToDo => None,
-            TaskList::All => match self.tasks.page_for_new() {
-                Some(page) => Some(page),
-                None => {
-                    self.status.set("select a task or the heading of a page to add one to.");
-                    return Task::none();
-                }
-            },
-        };
+        let parent = self.tasks.page_for_new();
         let prompt = match &parent {
             Some(page) => format!("New task page below {page}"),
             None => "New task page in ToDo".to_string(),
@@ -1288,8 +1217,8 @@ impl App {
         });
         let Some((node, file)) = self.report(made) else { return Task::none() };
         match parent {
-            Some(page) => {
-                self.tasks.folded.remove(&Heading::Page(page.into()));
+            Some(_) => {
+                self.tasks.folded.remove(&Heading::Others);
                 self.tasks.select_page = Some(name.into());
             }
             None => self.select_task(Heading::ToDo, TaskId::Node(node)),
@@ -1379,7 +1308,7 @@ impl App {
             }),
             Err(e) => self.message(format!("{e} The page {name} was made.")),
         }
-        self.tasks.folded.remove(&Heading::Page(item.page.clone()));
+        self.tasks.folded.remove(&Heading::Others);
         self.tasks.select_page = Some(name.into());
         self.read_pages()
     }

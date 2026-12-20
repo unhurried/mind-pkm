@@ -183,6 +183,7 @@ pub const MENUS: &[Menu<Command>] = &[
             ("New Task...", "Insert", Command::Task(TaskCommand::New)),
             ("New Task Page...", "", Command::Task(TaskCommand::NewPage)),
             ("Convert to Task Page...", "", Command::Task(TaskCommand::ToPage)),
+            ("New Task in Page...", "", Command::Task(TaskCommand::NewInPage)),
             ("Cancel Task", "", Command::Task(TaskCommand::Cancel)),
             ("Edit Task...", "F2 / Ctrl+E", Command::Task(TaskCommand::Edit)),
             ("Due Date...", "Ctrl+D", Command::Task(TaskCommand::DueDate)),

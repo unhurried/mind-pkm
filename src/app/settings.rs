@@ -6,7 +6,6 @@
 //! file missing there is read from the directory used under the application's
 //! former name, `freeplane-pkm`. Tests never touch these files.
 
-use super::tasks::TaskList;
 use crate::paths;
 use iced::{Point, Size};
 use std::path::{Path, PathBuf};
@@ -18,7 +17,6 @@ const LAST_FILE_KEY: &str = "last_file=";
 const WINDOW_KEY: &str = "window=";
 // The view of the map window: the map or the tasks, and their list.
 const VIEW_KEY: &str = "view=";
-const TASK_LIST_KEY: &str = "task_list=";
 const EXPORT_CSS_FILE_NAME: &str = "export.css";
 // The page editor's settings.
 const PAGE_EDITOR_KEY: &str = "page_editor=";
@@ -134,15 +132,6 @@ pub fn tasks_shown() -> bool {
 
 pub fn set_tasks_shown(shown: bool) {
     set_value(VIEW_KEY, if shown { "tasks" } else { "map" });
-}
-
-/// The list the Tasks view last showed (`task_list=all` for all Next Steps).
-pub fn task_list() -> TaskList {
-    value(TASK_LIST_KEY).filter(|v| v == "all").map_or(TaskList::ToDo, |_| TaskList::All)
-}
-
-pub fn set_task_list(list: TaskList) {
-    set_value(TASK_LIST_KEY, if list == TaskList::All { "all" } else { "todo" });
 }
 
 /// How a map was last shown.

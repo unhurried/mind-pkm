@@ -122,10 +122,13 @@ With several nodes selected, Open, Delete and Add to ToDo act on all of them (De
 
 ## Tasks View
 
-The tabs at the right end of the menu bar (or View → Map / Tasks, or Ctrl+T) switch the window between the map and the tasks. Saving, undo, the search panel and the dialogs are the same in both; the view last shown comes back on the next start. A task is either an item under a page's `### Next Steps` heading, or a [task page](#task-pages). The tasks are in two lists:
+The tabs at the right end of the menu bar (or View → Map / Tasks, or Ctrl+T) switch the window between the map and the tasks. Saving, undo, the search panel and the dialogs are the same in both; the view last shown comes back on the next start. A task is either an item under a page's `### Next Steps` heading, or a [task page](#task-pages). They are in one list of four sections, each with its number of tasks and folded or unfolded with a click on its heading:
 
-- **ToDo**: what `root > ToDo` holds, in the sections Past Due, Due Today and ToDo. Open task pages that are due join Past Due and Due Today.
-- **All Tasks**: the items under the `### Next Steps` heading of every page on the map outside `archive`, by page, with their notes (the lines indented below them), and the open task pages whose node is below that page's node. Items and task pages that are in ToDo are marked; task pages below no page are under Others; Show Done Tasks lists the finished ones too.
+- **Past Due**, **Due Today**: what `root > ToDo > Past Due` and `root > ToDo > Due Today` hold; open task pages that are due join them.
+- **ToDo**: the other children of `root > ToDo`, in the order of the map, which you change with Move.
+- **Others**: the items under the `### Next Steps` heading of every page on the map outside `archive`, and the open task pages, that are in none of the sections above: pages in the order of the map, each with its items and then the task pages whose node is below its node, and task pages below no page last. Show Done Tasks lists the finished task pages too.
+
+A task is listed once. A row shows the due date, the text and, at the right end, the name of the page (cut with an ellipsis when it is long; the pointer resting on it shows it whole), but not the child nodes of its node or the notes of its item.
 
 The pages are read again whenever the view is opened, the window gets the keyboard back or a page is saved in the editor; F12 updates the search index as well.
 
@@ -139,6 +142,7 @@ The Task menu, and the menu of a right-click on the tasks, hold:
 | Insert | New Task... |
 | | New Task Page... |
 | | Convert to Task Page... |
+| | New Task in Page... |
 | | Cancel Task |
 | F2 / Ctrl+E | Edit Task... |
 | Ctrl+D | Due Date... |
@@ -153,9 +157,9 @@ The Task menu, and the menu of a right-click on the tasks, hold:
 
 - **Complete** (also a click on the check box): deletes the task's line from its page's Next Steps and the task from the lists and the map. Notes below the line are shown first and deleted with it after Yes. A task without a page is deleted from ToDo only. A task page is marked done instead (its page and node stay), after asking when tasks below it are still open; Complete on a done or cancelled task page opens it again.
 - **Cancel Task**: marks a task page cancelled, as Complete marks it done.
-- **New Task Page**, **Convert to Task Page**: make a [task page](#task-pages) below the page of the selected heading or task (in ToDo: at the top of ToDo), or of the selected item, which is taken out of its page with its date and notes.
+- **New Task Page**, **Convert to Task Page**: make a [task page](#task-pages) below the page of the selected task in Others (otherwise at the top of ToDo), or of the selected item, which is taken out of its page with its date and notes.
 - **Open Page** (also a double-click on the task or a click on the page's name), **Show in Map**: opens the task's page; switches to the map with the page's node selected.
-- **New Task**: in ToDo, a task without a page at the top; in All Tasks, the first item of the page of the selected task, or of the page whose heading was right-clicked.
+- **New Task**: a task without a page at the top of ToDo. **New Task in Page**: an item at the top of the Next Steps of the selected item's page.
 - **Edit Task**, **Due Date**: change the text, or the `yy/MM/dd` date in front of it, in the page and on the map. An empty date removes it. For a task page, Edit Task renames the page (as Edit does on the map) and Due Date writes `due:` in its front matter.
 - **Move** (also dragging): orders the section ToDo, which is the order of the nodes on the map.
 - **Add to ToDo**, **Remove from ToDo**: put tasks of pages at the top of ToDo; take tasks out of it, leaving their pages as they are.

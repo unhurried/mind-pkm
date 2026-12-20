@@ -16,7 +16,6 @@ use super::command::Command;
 use super::editor::{Bind, EditorCommand, EditorMsg};
 use super::profile::{self, Phase};
 use super::scroll_watch::Visible;
-use super::tasks::{TaskList, TaskMsg};
 use super::test_support::{headless_renderer, key_event, remove_in_temp, send, typing_event};
 use super::viewport::NEAR_MARGIN;
 use super::{App, MAP_SCROLL_ID, MapMsg, Message, WindowEvent};
@@ -461,7 +460,6 @@ fn perf_task_view() {
     let update = Box::new(next_steps::compute(&snapshot, today));
     let items: usize = update.pages.iter().map(|p| p.items.len()).sum();
     send(&mut b.app, MapMsg::PagesRead(generation, update));
-    send(&mut b.app, MapMsg::Tasks(TaskMsg::List(TaskList::All)));
     b.rebuild();
     assert!(b.shown(main).texts.contains("Page 99"), "the list is shown whole");
 

@@ -46,8 +46,8 @@ pub enum Heading {
     PastDue,
     DueToday,
     ToDo,
-    Page(String),
-    /// The task pages that are below no page.
+    /// What is in none of the sections above: the Next Steps items and task
+    /// pages that are not in ToDo.
     Others,
 }
 
@@ -74,9 +74,6 @@ pub struct Task {
     pub checked: bool,
     /// Is a direct child of root > ToDo, or has a copy there.
     pub in_todo: bool,
-    /// The texts of the nodes below it, or of the item's notes, with their
-    /// depth (from 0).
-    pub children: Vec<(usize, String)>,
     /// Set when it is a task page: the page `page` is the task itself.
     pub task_page: Option<TaskPageRef>,
 }
@@ -126,7 +123,6 @@ impl Task {
             origin,
             checked: map.has_icon(id, ICON_CHECKMARK) || task_page.is_some_and(|tp| !tp.state.status.is_open()),
             in_todo,
-            children: below(map, id),
         }
     }
 
@@ -141,7 +137,6 @@ impl Task {
             opens: true,
             checked: !tp.state.status.is_open(),
             in_todo: tp.in_todo,
-            children: Vec::new(),
             task_page: Some(TaskPageRef { status: tp.state.status, parent: tp.parent.clone() }),
         }
     }
@@ -205,16 +200,32 @@ fn split_date(text: &str) -> (Option<(String, NaiveDate)>, String) {
     }
 }
 
-/// The sections of the ToDo list; None when the map has no ToDo node. Open
-/// task pages that are due join the collections of the map (those in ToDo
-/// are in its section already).
-pub fn todo_list(
+/// The sections of the list of tasks: Past Due, Due Today and ToDo (when the
+/// map has a ToDo node), then Others (once the pages are read, and when it
+/// has tasks). Open task pages that are due join the collections of the map
+/// (those in ToDo are in its section already); done and cancelled task pages
+/// are listed in Others only with `show_done`.
+pub fn task_list(
     map: &MindMap,
     doc_dir: Option<&Path>,
+    pages: Option<&[PageSteps]>,
     task_pages: &[TaskPage],
+    show_done: bool,
     today: NaiveDate,
-) -> Option<Vec<Section>> {
-    let todo = todo_node(map)?;
+) -> Vec<Section> {
+    let mut sections = todo_sections(map, doc_dir, task_pages, today);
+    if let Some(pages) = pages {
+        let tasks = others(map, doc_dir, pages, task_pages, show_done, today);
+        if !tasks.is_empty() {
+            sections.push(Section { heading: Heading::Others, tasks });
+        }
+    }
+    sections
+}
+
+/// Past Due, Due Today and ToDo; none when the map has no ToDo node.
+fn todo_sections(map: &MindMap, doc_dir: Option<&Path>, task_pages: &[TaskPage], today: NaiveDate) -> Vec<Section> {
+    let Some(todo) = todo_node(map) else { return Vec::new() };
     let pages = by_name(task_pages);
     let tasks = |nodes: Vec<NodeId>, in_todo| -> Vec<Task> {
         nodes.into_iter().map(|n| Task::of_node(map, n, doc_dir, in_todo, &pages)).collect()
@@ -231,11 +242,11 @@ pub fn todo_list(
     past_due.sort_by_key(|t| std::cmp::Reverse(t.due.as_ref().map(|d| d.1)));
     let mut due_today = collection(DUE_TODAY_NODE_NAME);
     due_today.extend(due(|d, today| d == today));
-    Some(vec![
+    vec![
         Section { heading: Heading::PastDue, tasks: past_due },
         Section { heading: Heading::DueToday, tasks: due_today },
         Section { heading: Heading::ToDo, tasks: tasks(own, true) },
-    ])
+    ]
 }
 
 /// The items that have a copy among the direct children of root > ToDo.
@@ -244,44 +255,54 @@ fn items_in_todo(map: &MindMap, doc_dir: &Path) -> HashSet<PageItem> {
     nodes.into_iter().filter_map(|n| origin_of(map, n, doc_dir)).collect()
 }
 
-/// The sections of the list of all tasks: the items of each page and the task
-/// pages below its node; those that are done or cancelled only with `show_done`.
-pub fn page_list(
+/// The items that have a copy below root > ToDo, in a collection or not.
+fn items_below_todo(map: &MindMap, doc_dir: &Path) -> HashSet<PageItem> {
+    let Some(todo) = todo_node(map) else { return HashSet::new() };
+    let nodes =
+        map.children(todo).into_iter().flat_map(|n| if is_collection(map, n) { map.children(n) } else { vec![n] });
+    nodes.filter_map(|n| origin_of(map, n, doc_dir)).collect()
+}
+
+/// The tasks of Others: the items of each page and the task pages below its
+/// node, then the task pages below no page; without those that are in an
+/// earlier section.
+fn others(
     map: &MindMap,
     doc_dir: Option<&Path>,
     pages: &[PageSteps],
     task_pages: &[TaskPage],
     show_done: bool,
-) -> Vec<Section> {
-    let in_todo = doc_dir.map(|d| items_in_todo(map, d)).unwrap_or_default();
-    let shown = |t: &&TaskPage| show_done || t.state.status.is_open();
-    let section = |p: &PageSteps| {
-        let task = |step: &Step| {
-            let origin = PageItem { page: p.page.clone(), item: step.text.clone() };
-            let (due, text) = split_date(&step.text);
-            Task {
-                id: TaskId::Item(origin.clone()),
-                due,
-                text,
-                in_todo: in_todo.contains(&origin),
-                origin: Some(origin),
-                page: Some(p.page.clone()),
-                opens: true,
-                checked: false,
-                children: note_lines(&step.notes),
-                task_page: None,
-            }
-        };
-        let below = task_pages.iter().filter(shown).filter(|t| t.parent.as_deref() == Some(p.page.as_str()));
-        let tasks = p.items.iter().map(task).chain(below.map(Task::of_page)).collect();
-        Section { heading: Heading::Page(p.page.clone()), tasks }
+    today: NaiveDate,
+) -> Vec<Task> {
+    let below_todo = doc_dir.map(|d| items_below_todo(map, d)).unwrap_or_default();
+    let listed = |t: &&TaskPage| {
+        let due_by_today = t.state.status.is_open() && t.state.due.as_ref().is_some_and(|(_, d)| *d <= today);
+        (show_done || t.state.status.is_open()) && !t.in_todo && !due_by_today
     };
-    let mut sections: Vec<Section> = pages.iter().map(section).filter(|s| !s.tasks.is_empty()).collect();
-    let loose: Vec<Task> = task_pages.iter().filter(shown).filter(|t| t.parent.is_none()).map(Task::of_page).collect();
-    if !loose.is_empty() {
-        sections.push(Section { heading: Heading::Others, tasks: loose });
+    let item = |p: &PageSteps, step: &Step| {
+        let origin = PageItem { page: p.page.clone(), item: step.text.clone() };
+        let (due, text) = split_date(&step.text);
+        Task {
+            id: TaskId::Item(origin.clone()),
+            due,
+            text,
+            in_todo: false,
+            origin: Some(origin),
+            page: Some(p.page.clone()),
+            opens: true,
+            checked: false,
+            task_page: None,
+        }
+    };
+    let mut tasks = Vec::new();
+    for p in pages {
+        let items = p.items.iter().map(|step| item(p, step));
+        tasks.extend(items.filter(|t| t.origin.as_ref().is_some_and(|o| !below_todo.contains(o))));
+        let below = task_pages.iter().filter(listed).filter(|t| t.parent.as_deref() == Some(p.page.as_str()));
+        tasks.extend(below.map(Task::of_page));
     }
-    sections
+    tasks.extend(task_pages.iter().filter(listed).filter(|t| t.parent.is_none()).map(Task::of_page));
+    tasks
 }
 
 /// The item of a page the node is a copy of: `<item> (<page>)` linking
@@ -513,6 +534,7 @@ pub fn with_date(text: &str, date: Option<NaiveDate>) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::next_steps;
+    use super::super::taskpage::TaskState;
     use super::super::testutil::Fixture;
     use super::*;
 
@@ -567,7 +589,7 @@ mod tests {
         f.add_child(todo, "call the bank");
         copy(&mut f, todo, "24/05/01 late", "P");
         refresh(&mut f);
-        let list = todo_list(&f.map, Some(&f.doc_dir), &[], today()).unwrap();
+        let list = task_list(&f.map, Some(&f.doc_dir), None, &[], false, today());
         assert_eq!(headings(&list), [(Heading::PastDue, 1), (Heading::DueToday, 0), (Heading::ToDo, 3)]);
         // The overdue item in ToDo is listed there, at its place.
         assert_eq!(texts(&list[2]), ["step A", "call the bank", "late"]);
@@ -582,12 +604,17 @@ mod tests {
     }
 
     #[test]
-    fn a_map_without_todo_has_no_todo_list() {
-        assert_eq!(todo_list(&MindMap::new("root"), None, &[], today()), None);
+    fn a_map_without_todo_has_no_todo_sections() {
+        assert_eq!(task_list(&MindMap::new("root"), None, None, &[], false, today()), []);
+        // Others is there once the pages are read, if it has tasks.
+        let pages = [PageSteps { page: "P".into(), items: vec![Step { text: "step A".into(), notes: Vec::new() }] }];
+        let list = task_list(&MindMap::new("root"), None, Some(&pages), &[], false, today());
+        assert_eq!(headings(&list), [(Heading::Others, 1)]);
+        assert_eq!(task_list(&MindMap::new("root"), None, Some(&[]), &[], false, today()), []);
     }
 
     #[test]
-    fn a_todo_row_shows_the_checkmark_and_the_nodes_below_it() {
+    fn a_todo_row_shows_the_checkmark() {
         let mut f = Fixture::new();
         let todo = f.todo;
         let a = f.add_child(todo, "a");
@@ -595,10 +622,9 @@ mod tests {
         f.add_child(a1, "a11");
         f.add_child(a, "a2");
         f.map.add_icon(a, ICON_CHECKMARK);
-        let list = todo_list(&f.map, None, &[], today()).unwrap();
+        let list = task_list(&f.map, None, None, &[], false, today());
         let task = &list[2].tasks[0];
         assert!(task.checked);
-        assert_eq!(task.children, [(0, "a1".into()), (1, "a11".into()), (0, "a2".into())]);
     }
 
     #[test]
@@ -624,12 +650,12 @@ mod tests {
             assert_eq!(origin_of(&f.map, n, &dir), None);
         }
         // All of them have something to open, though.
-        let list = todo_list(&f.map, Some(&dir), &[], today()).unwrap();
+        let list = task_list(&f.map, Some(&dir), None, &[], false, today());
         assert!(list[2].tasks.iter().all(|t| t.opens));
     }
 
     #[test]
-    fn all_next_steps_are_listed_by_page_in_the_order_of_the_map() {
+    fn others_lists_the_next_steps_by_page_in_the_order_of_the_map() {
         let mut f = Fixture::new();
         let todo = f.todo;
         f.write_page("Only", "### Next Steps\n* from todo\n");
@@ -645,12 +671,67 @@ mod tests {
         f.add_page_node(archive, "Old");
         copy(&mut f, todo, "24/05/09 four", "B");
         let pages = refresh(&mut f);
-        let list = page_list(&f.map, Some(&f.doc_dir), &pages, &[], false);
-        let page = |n: &str| Heading::Page(n.into());
-        assert_eq!(headings(&list), [(page("B"), 5), (page("A"), 1), (page("Only"), 1)]);
-        assert_eq!(texts(&list[0]), ["one", "two", "three", "four", "five"]);
-        assert_eq!(list[0].tasks.iter().map(|t| t.in_todo).collect::<Vec<_>>(), [false, false, false, true, false]);
-        assert_eq!(list[0].tasks[3].id, TaskId::Item(item("B", "24/05/09 four")));
+        let list = task_list(&f.map, Some(&f.doc_dir), Some(&pages), &[], false, today());
+        let others = list.last().unwrap();
+        assert_eq!(others.heading, Heading::Others);
+        // The item with a copy in ToDo is there only.
+        assert_eq!(texts(others), ["one", "two", "three", "five", "step A", "from todo"]);
+        assert_eq!(others.tasks[0].id, TaskId::Item(item("B", "one")));
+        assert!(others.tasks.iter().all(|t| !t.in_todo));
+        let below_todo = texts(&list[2]);
+        assert!(below_todo.contains(&"four"), "{below_todo:?}");
+    }
+
+    #[test]
+    fn an_item_in_a_collection_is_not_in_others_either() {
+        let mut f = Fixture::new();
+        page(&mut f, "P", &["24/05/09 late", "step A"]);
+        let pages = refresh(&mut f);
+        let list = task_list(&f.map, Some(&f.doc_dir), Some(&pages), &[], false, today());
+        assert_eq!(
+            headings(&list),
+            [(Heading::PastDue, 1), (Heading::DueToday, 0), (Heading::ToDo, 0), (Heading::Others, 1)]
+        );
+        assert_eq!(texts(&list[3]), ["step A"]);
+    }
+
+    fn task_page(name: &str, parent: Option<&str>, due: Option<&str>, in_todo: bool) -> TaskPage {
+        let due = due.map(|d| (d.to_string(), parse_date(d).unwrap()));
+        let state = TaskState { status: Status::Open, due };
+        TaskPage { name: name.into(), state, parent: parent.map(String::from), in_todo }
+    }
+
+    #[test]
+    fn task_pages_are_in_others_below_their_page_unless_listed_earlier() {
+        let mut f = Fixture::new();
+        page(&mut f, "P", &["step A"]);
+        page(&mut f, "Q", &["step Q"]);
+        let task_pages = [
+            task_page("Loose", None, None, false),
+            task_page("Below Q", Some("Q"), Some("24/06/01"), false),
+            task_page("Below P", Some("P"), None, false),
+            task_page("Late", Some("P"), Some("24/05/01"), false),
+            task_page("Pinned", Some("P"), None, true),
+        ];
+        let pages = refresh(&mut f);
+        let list = task_list(&f.map, Some(&f.doc_dir), Some(&pages), &task_pages, false, today());
+        assert_eq!(texts(list.last().unwrap()), ["step A", "Below P", "step Q", "Below Q", "Loose"]);
+        // The late one is in Past Due, the pinned one is in ToDo only.
+        assert_eq!(texts(&list[0]), ["Late"]);
+    }
+
+    #[test]
+    fn done_task_pages_are_in_others_only_with_show_done() {
+        let mut f = Fixture::new();
+        page(&mut f, "P", &["step A"]);
+        let mut done = task_page("Done", Some("P"), None, false);
+        done.state.status = Status::Done;
+        let pages = refresh(&mut f);
+        let with = |show| task_list(&f.map, Some(&f.doc_dir), Some(&pages), std::slice::from_ref(&done), show, today());
+        assert_eq!(texts(with(false).last().unwrap()), ["step A"]);
+        let shown = with(true);
+        assert_eq!(texts(shown.last().unwrap()), ["step A", "Done"]);
+        assert!(shown.last().unwrap().tasks[1].checked);
     }
 
     #[test]
@@ -830,18 +911,16 @@ mod tests {
         let file = f.dir.path().join("notes.md");
         f.map.set_link_file(outside, &file);
         f.add_child(todo, "call");
-        let list = todo_list(&f.map, Some(&f.doc_dir), &[], today()).unwrap();
+        let list = task_list(&f.map, Some(&f.doc_dir), None, &[], false, today());
         let pages: Vec<Option<&str>> = list[2].tasks.iter().map(|t| t.page.as_deref()).collect();
         assert_eq!(pages, [Some("P"), Some("P"), None, None]);
     }
 
     #[test]
-    fn the_notes_of_an_item_are_listed_below_it() {
-        let notes = ["  * ask Bob", "", "    - by phone", "\tcall", "  later"].map(String::from).to_vec();
-        let pages = [PageSteps { page: "P".into(), items: vec![Step { text: "step A".into(), notes }] }];
-        let list = page_list(&MindMap::new("root"), None, &pages, &[], false);
+    fn the_notes_of_an_item_are_read_with_their_depth() {
+        let notes = ["  * ask Bob", "", "    - by phone", "\tcall", "  later"].map(String::from);
         let below = [(0, "ask Bob"), (1, "by phone"), (1, "call"), (0, "later")].map(|(d, t)| (d, t.to_string()));
-        assert_eq!(list[0].tasks[0].children, below);
+        assert_eq!(note_lines(&notes), below);
     }
 
     #[test]

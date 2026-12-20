@@ -376,7 +376,7 @@ impl App {
             ..window_settings(window.size, window.position, window.maximized)
         });
         self.main_window = id;
-        (self.tasks.shown, self.tasks.list) = (settings::tasks_shown(), settings::task_list());
+        self.tasks.shown = settings::tasks_shown();
         let explicit = initial.is_some();
         let task = match initial.or_else(settings::last_file) {
             Some(path) if explicit || path.exists() => self.open_path(path),
@@ -733,9 +733,7 @@ pub enum MenuOf {
     /// Empty map space.
     Map,
     Task,
-    /// The heading of a page in the list of all Next Steps.
-    Page,
-    /// Another heading, or the space beside the tasks.
+    /// A heading, or the space beside the tasks.
     TaskList,
 }
 

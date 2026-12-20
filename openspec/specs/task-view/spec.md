@@ -16,19 +16,8 @@ The map window SHALL show either the map or the Tasks view, switched with the ta
 - **WHEN** the welcome screen is shown
 - **THEN** the menu bar has no tabs, and they appear once a map is opened
 
-### Requirement: ToDo list
-The Tasks view SHALL open with its list ToDo: the sections Past Due, Due Today and ToDo, in this order, each with its number of tasks, holding the children of `root > ToDo > Past Due`, of `root > ToDo > Due Today`, and the other children of `root > ToDo`, in the order of the map; open task pages that are due join the first two. A click on a section's heading SHALL fold or unfold it. If the map has no ToDo node, the list SHALL show `ToDo node is missing.`
-
-#### Scenario: Sections
-- **WHEN** ToDo has the children `a (P)`, `b`, an empty Due Today, and Past Due with one item
-- **THEN** the list shows Past Due (1), Due Today (0) and ToDo (2) with `a` above `b`
-
-#### Scenario: Overdue item in ToDo
-- **WHEN** a direct child of ToDo starts with a date before today
-- **THEN** it is listed once, at its place in the section ToDo
-
 ### Requirement: Task rows
-A task SHALL be a row with a check box, its due date, its text wrapped to the window's width, and the name of its page. The date and the ` (<page>)` ending SHALL NOT be repeated in the text. A date before today SHALL be shown in red. A task whose node has Freeplane's `button_ok` icon SHALL be shown checked and dimmed. Children of a task's node SHALL be shown indented below it, without a check box.
+A task SHALL be a row with a check box, its due date, its text wrapped to the window's width, and the name of its page at the right end, on one line and cut with an ellipsis when too long. The date and the ` (<page>)` ending SHALL NOT be repeated in the text. A date before today SHALL be shown in red. A task whose node has Freeplane's `button_ok` icon SHALL be shown checked and dimmed. A row SHALL NOT show the child nodes of its node or the notes of its item.
 
 #### Scenario: A task copied from a page
 - **WHEN** Past Due holds `24/05/09 pay the bill (Task)` linking `Task.md`
@@ -38,27 +27,13 @@ A task SHALL be a row with a check box, its due date, its text wrapped to the wi
 - **WHEN** ToDo holds the node `call the bank` without a link
 - **THEN** its row shows neither a date nor a page
 
-### Requirement: All Tasks list
-The list All Tasks SHALL show, under a heading with the page's name and its number of tasks, every Next Steps item of the pages linked by page nodes outside `archive` nodes and the open task pages whose node is below that page's node, pages in the order of the map, items first. Task pages below no page SHALL be under the heading Others, last. Pages without tasks SHALL NOT be listed; pages linked only by items of ToDo come after the others.
+#### Scenario: Children and notes
+- **WHEN** a task of ToDo has two child nodes, and an item in Others has notes below it in its page
+- **THEN** their rows show the task's text alone, without the children or the notes
 
-#### Scenario: More than three items
-- **WHEN** the Next Steps of page `P` lists five items, the fourth of which is in ToDo
-- **THEN** the heading `P (5)` is followed by all five, the fourth marked as being in ToDo
-
-#### Scenario: A task page below a page
-- **WHEN** the node of the open task page `T` is a child of the node of `P`, which lists five items
-- **THEN** the heading `P (6)` is followed by the five items and `T`
-
-#### Scenario: Archived page
-- **WHEN** a page is linked only by a node below a node named `archive`
-- **THEN** its items are not listed
-
-### Requirement: Items and headings of All Tasks
-In All Tasks, the notes of an item SHALL be shown indented below it, and items and task pages that are in `root > ToDo` SHALL be marked `in ToDo`. A click on a page's heading SHALL fold or unfold it.
-
-#### Scenario: Folded page
-- **WHEN** the heading `P (5)` is clicked
-- **THEN** the five items are hidden, and the heading with its number stays
+#### Scenario: A long page name
+- **WHEN** the page of a task has a name too long for the room at the right end of its row
+- **THEN** the name is shown on one line, cut with an ellipsis, and in full while the pointer rests on it
 
 ### Requirement: Keeping the lists current
 While the Tasks view is shown, the pages SHALL be read again and the Next Steps refresh applied when the view is switched to, when the window gets the keyboard back, when a page is saved in an editor window, and after each change the view makes to a page. This SHALL happen in the background, without updating the search index, and SHALL keep the selection and the scroll position.
@@ -82,22 +57,15 @@ Enter, F1, Ctrl+O, a double-click on the row, a click on the page's name and the
 - **THEN** `Task.md` is opened and the task's text is not edited
 
 ### Requirement: Task context menu
-Right-clicking a task SHALL offer Complete, Cancel Task, Open Page, Show in Map, Edit Task, Due Date, Convert to Task Page, Move to Top, Move Up, Move Down, Add to ToDo and Remove from ToDo, each with its shortcut. An item SHALL be left out when it does not apply to every selected task; Edit Task, Due Date and Convert to Task Page also when several are selected. Commands on the structure of the map SHALL NOT be offered.
+Right-clicking a task SHALL offer Complete, Cancel Task, Open Page, Show in Map, Edit Task, Due Date, Convert to Task Page, New Task in Page, Move to Top, Move Up, Move Down, Add to ToDo and Remove from ToDo, each with its shortcut. An item SHALL be left out when it does not apply to every selected task; Edit Task, Due Date, Convert to Task Page and New Task in Page also when several are selected. Commands on the structure of the map SHALL NOT be offered.
 
 #### Scenario: A task without a page
 - **WHEN** a task of the section ToDo that links nothing is right-clicked
-- **THEN** the menu has no Open Page, Show in Map or Add to ToDo
+- **THEN** the menu has no Open Page, Show in Map, New Task in Page or Add to ToDo
 
 #### Scenario: A past due task
 - **WHEN** a task in the section Past Due is right-clicked
 - **THEN** the menu has Add to ToDo, but not Remove from ToDo or the Move items
-
-### Requirement: Context menus beside the tasks
-Right-clicking a page's heading in All Tasks SHALL offer New Task, New Task Page, Open Page, Show in Map, Fold All and Unfold All. Right-clicking empty space or a section's heading SHALL offer New Task and New Task Page (in the list ToDo only), Show Done Tasks (in All Tasks only), Fold All, Unfold All and Update Next Steps and Search Index.
-
-#### Scenario: Page heading
-- **WHEN** the heading of page `P` is right-clicked and New Task is chosen
-- **THEN** a dialog asks for the text of a task to add to `P`
 
 ### Requirement: Completing a task of a page
 Complete (a click on the check box, Space or the menu) SHALL delete the task's line from its page's Next Steps, save the page, and remove the task from every list and from the page node's children. The status bar SHALL tell that it can be undone. If the page no longer has the item, the page SHALL be left as it is, a message SHALL say so, and the lists SHALL be read again.
@@ -158,38 +126,31 @@ Due Date (Ctrl+D) SHALL ask for a date as `yy/MM/dd`, starting with the task's d
 - **WHEN** `24/13/01` is entered
 - **THEN** a message is shown and the task is unchanged
 
-### Requirement: New task
-New Task (Insert) SHALL ask for a text and add it, in the list ToDo, as the first child of `root > ToDo` without a link, and in All Tasks, as the first item of the Next Steps of the page whose heading was right-clicked or whose task is selected, with the marker of the item it is put before. The new task SHALL be selected. With nothing selected in All Tasks, the status bar SHALL ask to select a task of the page. An empty or cancelled text SHALL add nothing.
-
-#### Scenario: In ToDo
-- **WHEN** New Task is run in the list ToDo and `call the bank` is entered
-- **THEN** `call the bank` is the first task of the section ToDo and no page is changed
-
-#### Scenario: In a page
-- **WHEN** New Task is chosen on the heading of `P`, whose first item is `- step A`, and `step 0` is entered
-- **THEN** `P.md` has the line `- step 0` directly above `- step A`
-
 ### Requirement: Adding to and removing from ToDo
-Add to ToDo (F8) SHALL put the selected tasks of pages that are not in `root > ToDo` at its top, as F8 does on the map; a task page becomes a child named like it that links it. Remove from ToDo (Delete or F11) SHALL delete the selected tasks of the section ToDo from the map and leave their pages as they are; a task without a page, which is deleted for good, SHALL be asked about when its node has children.
+Add to ToDo (F8) SHALL put the selected tasks of pages that are not in `root > ToDo` at its top, as F8 does on the map; a task page becomes a child named like it that links it. Remove from ToDo (Delete or F11) SHALL delete the selected tasks of the section ToDo from the map and leave their pages as they are; a task without a page, which is deleted for good, SHALL be asked about when its node has children. A task removed from ToDo SHALL be listed in Others again.
 
 #### Scenario: The fifth item of a page
-- **WHEN** the fifth item `e` of page `P` is selected in All Tasks and F8 is pressed
-- **THEN** ToDo starts with `e (P)` linking `P.md`
+- **WHEN** the fifth item `e` of page `P` is selected in Others and F8 is pressed
+- **THEN** ToDo starts with `e (P)` linking `P.md`, and `e` is no longer in Others
 
 #### Scenario: A task page
-- **WHEN** the task page `T` is selected in All Tasks and F8 is pressed
-- **THEN** ToDo starts with `T` linking `T.md`, and it is marked `in ToDo`
+- **WHEN** the task page `T` is selected in Others and F8 is pressed
+- **THEN** ToDo starts with `T` linking `T.md`, and `T` is no longer in Others
 
 #### Scenario: Not now after all
 - **WHEN** `step A (P)` is removed from ToDo
-- **THEN** it is gone from ToDo, `P.md` still lists it and All Tasks still shows it
+- **THEN** it is gone from ToDo, `P.md` still lists it and Others lists it
 
 ### Requirement: Ordering ToDo
-The selected tasks of the section ToDo SHALL be moved up and down with Ctrl+Up and Ctrl+Down, to the top with Move to Top, and to another place in the section by dragging, with a line showing where they will go and Esc cancelling. The order SHALL be that of the nodes on the map. Tasks of other sections and of All Tasks SHALL NOT be moved.
+The selected tasks of the section ToDo SHALL be moved up and down with Ctrl+Up and Ctrl+Down, to the top with Move to Top, and to another place in the section by dragging, with a line showing where they will go and Esc cancelling. The order SHALL be that of the nodes on the map. Tasks of other sections, Others included, SHALL NOT be moved.
 
 #### Scenario: Move to Top
 - **WHEN** the third task of the section ToDo is moved to the top
 - **THEN** its node is the first child of `root > ToDo`
+
+#### Scenario: A task of Others
+- **WHEN** a task of Others is selected and Move Up is chosen
+- **THEN** the order of the list does not change
 
 ### Requirement: Show in Map
 Show in Map SHALL switch to the map and select and center the node of the task's page, unfolding its ancestors, and showing all nodes if the filter hides it.
@@ -235,15 +196,15 @@ The menu bar SHALL have a menu Task with the commands of the Tasks view, each wi
 - **THEN** no node is created
 
 ### Requirement: Task pages as tasks
-A task page (see task-page) SHALL be a task as well: its row shows its name as the text, its `due` date as the date and the mark `page`, with the page its node is below and its state when it is not open. A done or cancelled one SHALL be shown checked and dimmed. Open task pages with a due date before today, respectively today, that are not in ToDo SHALL be in Past Due, respectively Due Today, after the nodes there.
+A task page (see task-page) SHALL be a task as well: its row shows its name as the text, its `due` date as the date and, at the right end, `<page> · page · <state>`, with the page its node is below and its state when it is not open, each left out when it does not apply. A done or cancelled one SHALL be shown checked and dimmed. Open task pages with a due date before today, respectively today, that are not in ToDo SHALL be in Past Due, respectively Due Today, after the nodes there.
 
 #### Scenario: Due yesterday
 - **WHEN** an open task page `T` is due yesterday and has no node in ToDo
-- **THEN** Past Due lists `T` with its date in red
+- **THEN** Past Due lists `T` with its date in red, and Others does not list it
 
 #### Scenario: Not yet due
 - **WHEN** an open task page is due next week
-- **THEN** it is in neither Past Due nor Due Today, but in All Tasks
+- **THEN** it is in neither Past Due nor Due Today, but in Others
 
 ### Requirement: Completing and cancelling a task page
 Complete SHALL give a task page the status `done` and the day as `done`; applied to a done or cancelled task page it SHALL open it again and remove `done`. Cancel Task SHALL give it the status `cancelled`. Page and node SHALL stay, except that the node of a finished task page among the children of ToDo SHALL be deleted. When open task pages are below the one finished, a question SHALL list them first.
@@ -261,18 +222,22 @@ Complete SHALL give a task page the status `done` and the day as `done`; applied
 - **THEN** `T.md` has `status: open` and no `done`
 
 ### Requirement: Show Done Tasks
-The Task menu SHALL offer Show Done Tasks, checked while it is on, in the list All Tasks only. While it is on, done and cancelled task pages SHALL be listed with the open ones.
+The Task menu SHALL offer Show Done Tasks, checked while it is on. While it is on, done and cancelled task pages SHALL be listed in Others with the open ones.
 
 #### Scenario: A done task page
 - **WHEN** `T` is done and Show Done Tasks is turned on
-- **THEN** `T` is listed checked, and turned off it is gone again
+- **THEN** `T` is listed checked in Others, and turned off it is gone again
 
 ### Requirement: New Task Page
-New Task Page SHALL ask for a name and make a task page of it as New Task Page on the map does. Its node SHALL be a child of the node of the page of the selected heading or task in All Tasks, and the first child of ToDo in the list ToDo. The new task SHALL be selected.
+New Task Page SHALL ask for a name and make a task page of it as New Task Page on the map does. Its node SHALL be a child of the node of the page of the selected task when that task is in Others and has a page, and the first child of ToDo otherwise. The new task SHALL be selected.
 
 #### Scenario: Below a page
-- **WHEN** New Task Page is chosen on the heading of `P` and `New one` is entered
-- **THEN** `New one.md` is a task page, its node is a child of the node of `P`, and it is listed under `P`
+- **WHEN** an item of `P` in Others is selected, New Task Page is chosen and `New one` is entered
+- **THEN** `New one.md` is a task page, its node is a child of the node of `P`, and it is listed in Others after the items of `P`
+
+#### Scenario: In ToDo
+- **WHEN** a task of the section ToDo is selected and New Task Page is chosen with `New one`
+- **THEN** the node of `New one` is the first child of ToDo
 
 #### Scenario: Name taken
 - **WHEN** the name entered is a page that exists
@@ -288,3 +253,66 @@ Convert to Task Page SHALL make a task page of the selected item, named by the u
 #### Scenario: Name taken
 - **WHEN** the name entered is a page that exists
 - **THEN** a message says so and nothing changes
+
+### Requirement: The list of tasks
+The Tasks view SHALL show one list in the sections Past Due, Due Today, ToDo and Others, each with its number of tasks, and no switch between lists. The first three SHALL hold the children of `root > ToDo > Past Due`, of `root > ToDo > Due Today`, and the other children of `root > ToDo`, in the order of the map; open task pages that are due join the first two. A click on a heading SHALL fold or unfold its section.
+
+#### Scenario: Sections
+- **WHEN** ToDo has the children `a (P)`, `b`, an empty Due Today, and Past Due with one item, and page `P` lists `a` and `c`
+- **THEN** the list shows Past Due (1), Due Today (0), ToDo (2) with `a` above `b`, and Others (1) with `c`
+
+#### Scenario: Overdue item in ToDo
+- **WHEN** a direct child of ToDo starts with a date before today
+- **THEN** it is listed once, at its place in the section ToDo
+
+#### Scenario: Without a ToDo node
+- **WHEN** the map has no ToDo node and page `P` lists an item
+- **THEN** the list shows Others with the item, and no Past Due, Due Today or ToDo
+
+#### Scenario: Nothing to list
+- **WHEN** the map has no ToDo node and no page has a task
+- **THEN** the view shows `No tasks.`, or `Reading the pages...` until the pages are read
+
+#### Scenario: Pages not read yet
+- **WHEN** the Tasks view is shown before the pages have been read
+- **THEN** Past Due, Due Today and ToDo are shown, and Others appears once the pages are read
+
+### Requirement: Others
+Others SHALL hold the Next Steps items of the pages linked by page nodes outside `archive` nodes, and the open task pages, that are in no other section. Pages come in the order of the map, each with its items and then the task pages below its node; pages linked only by items of ToDo follow, and task pages below no page come last. Items copied below `root > ToDo` and task pages in ToDo, Past Due or Due Today SHALL NOT be listed. Without a ToDo node the list SHALL show Others alone.
+
+#### Scenario: More than three items
+- **WHEN** the Next Steps of page `P` lists five items, the fourth of which has a copy in ToDo
+- **THEN** Others lists the other four, and the fourth is in ToDo only
+
+#### Scenario: A task page below a page
+- **WHEN** the node of the open task page `T` is a child of the node of `P`, which lists two items
+- **THEN** Others lists the two items and then `T`, and `T` shows `P` at its right end
+
+#### Scenario: Archived page
+- **WHEN** a page is linked only by a node below a node named `archive`
+- **THEN** its items are not listed
+
+### Requirement: New Task in Page
+New Task in Page SHALL ask for a text and add it as the first item of the Next Steps of the selected task's page, with the marker of the item it is put before. It SHALL be offered, in the menu of the right-click and in the Task menu, when one item of a page is selected (also a copy of it in ToDo). The new item SHALL be selected once it is listed. An empty or cancelled text SHALL add nothing.
+
+#### Scenario: Below a task of a page
+- **WHEN** the item `step A` of `P` is selected, whose first item in `P.md` is `- step A`, and New Task in Page is run with `step 0`
+- **THEN** `P.md` has the line `- step 0` directly above `- step A`
+
+### Requirement: Context menu of the list
+Right-clicking empty space or a section's heading SHALL offer New Task, New Task Page, Show Done Tasks, Fold All, Unfold All and Update Next Steps and Search Index.
+
+#### Scenario: Section heading
+- **WHEN** the heading ToDo is right-clicked and New Task is chosen
+- **THEN** a dialog asks for the text of a task to add to ToDo
+
+### Requirement: New Task in ToDo
+New Task (Insert) SHALL ask for a text and add it as the first child of `root > ToDo` without a link, whatever is selected. The new task SHALL be selected. An empty or cancelled text SHALL add nothing.
+
+#### Scenario: In ToDo
+- **WHEN** New Task is run and `call the bank` is entered
+- **THEN** `call the bank` is the first task of the section ToDo and no page is changed
+
+#### Scenario: Cancelled
+- **WHEN** New Task is run and the dialog is cancelled
+- **THEN** nothing is added

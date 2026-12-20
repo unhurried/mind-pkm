@@ -89,6 +89,8 @@ pub enum TaskCommand {
     /// Remove from ToDo.
     Remove,
     New,
+    /// Add a task to the Next Steps of the selected task's page.
+    NewInPage,
     /// Make a new task page.
     NewPage,
     /// Cancel a task page.
