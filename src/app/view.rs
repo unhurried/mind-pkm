@@ -70,7 +70,7 @@ pub const RED: Color = Color::from_rgb(0.8, 0.2, 0.2);
 /// The menu and status bars.
 pub const BAR_BG: Color = Color::from_rgb(0.95, 0.96, 0.97);
 pub const BAR_BORDER: Color = Color::from_rgb(0.85, 0.86, 0.88);
-const MENU_OPEN_BG: Color = Color::from_rgb(0.88, 0.90, 0.94);
+pub(in crate::app) const MENU_OPEN_BG: Color = Color::from_rgb(0.88, 0.90, 0.94);
 const PANEL_BORDER: Color = Color::from_rgb(0.8, 0.82, 0.85);
 
 /// The menu bar and menus.

@@ -7,7 +7,9 @@ use crate::app::command::Command;
 use crate::app::ctrl_wheel::ctrl_wheel;
 use crate::app::keyed_column::keyed_column;
 use crate::app::scroll_watch::scroll_watch;
-use crate::app::view::{BAR_BG, BAR_BORDER, LINK_COLOR, MAP_BG, MUTED, RED, SELECTED_BG, SELECTED_BORDER};
+use crate::app::view::{
+    BAR_BG, BAR_BORDER, LINK_COLOR, MAP_BG, MENU_OPEN_BG, MUTED, RED, SELECTED_BG, SELECTED_BORDER,
+};
 use crate::app::{App, MapMsg};
 use crate::pkm::taskpage::Status;
 use crate::pkm::tasks::{Heading, MoveTo, Section, Task, TaskId};
@@ -48,13 +50,11 @@ fn tab<'a>(label: &'a str, shown: bool, on_press: MapMsg) -> Element<'a, MapMsg>
     button(text(label).size(TAB_FONT_SIZE))
         .padding([4.0, 12.0])
         .style(move |theme: &Theme, status| {
+            // The look of a menu bar label: grey behind the one shown (as for
+            // the open menu) and the one hovered, no border, square corners.
             let mut style = button::text(theme, status);
-            style.text_color = if shown { Color::BLACK } else { MUTED };
-            if shown {
-                style.background = Some(Background::Color(Color::WHITE));
-                style.border = border::color(SELECTED_BORDER).width(1).rounded(4);
-            } else if matches!(status, button::Status::Hovered) {
-                style.background = Some(Background::Color(SELECTED_BG));
+            if shown || matches!(status, button::Status::Hovered) {
+                style.background = Some(Background::Color(MENU_OPEN_BG));
             }
             style
         })
