@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.47.0](https://github.com/unhurried/mind-pkm/compare/v0.46.0...v0.47.0) (2026-12-20)
+
+### Features
+
+* feat(tasks): merge ToDo and All Tasks into one list without notes in rows ([504cb5e](https://github.com/unhurried/mind-pkm/commit/504cb5e))
+
 ## [0.46.0](https://github.com/unhurried/mind-pkm/compare/v0.45.0...v0.46.0) (2026-12-19)
 
 ### Features
