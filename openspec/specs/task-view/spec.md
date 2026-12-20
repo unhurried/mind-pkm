@@ -255,11 +255,11 @@ Convert to Task Page SHALL make a task page of the selected item, named by the u
 - **THEN** a message says so and nothing changes
 
 ### Requirement: The list of tasks
-The Tasks view SHALL show one list in the sections Past Due, Due Today, ToDo and Others, each with its number of tasks, and no switch between lists. The first three SHALL hold the children of `root > ToDo > Past Due`, of `root > ToDo > Due Today`, and the other children of `root > ToDo`, in the order of the map; open task pages that are due join the first two. A click on a heading SHALL fold or unfold its section.
+The Tasks view SHALL show one list in the sections ToDo, Due Today, Past Due and Others, in this order, each with its number of tasks, and no switch between lists. The first three SHALL hold the other children of `root > ToDo`, the children of `root > ToDo > Due Today`, and the children of `root > ToDo > Past Due`, in the order of the map; open task pages that are due join Due Today and Past Due. A click on a heading SHALL fold or unfold its section.
 
 #### Scenario: Sections
 - **WHEN** ToDo has the children `a (P)`, `b`, an empty Due Today, and Past Due with one item, and page `P` lists `a` and `c`
-- **THEN** the list shows Past Due (1), Due Today (0), ToDo (2) with `a` above `b`, and Others (1) with `c`
+- **THEN** the list shows ToDo (2) with `a` above `b`, Due Today (0), Past Due (1), and Others (1) with `c`
 
 #### Scenario: Overdue item in ToDo
 - **WHEN** a direct child of ToDo starts with a date before today
@@ -267,7 +267,7 @@ The Tasks view SHALL show one list in the sections Past Due, Due Today, ToDo and
 
 #### Scenario: Without a ToDo node
 - **WHEN** the map has no ToDo node and page `P` lists an item
-- **THEN** the list shows Others with the item, and no Past Due, Due Today or ToDo
+- **THEN** the list shows Others with the item, and no ToDo, Due Today or Past Due
 
 #### Scenario: Nothing to list
 - **WHEN** the map has no ToDo node and no page has a task
@@ -275,7 +275,7 @@ The Tasks view SHALL show one list in the sections Past Due, Due Today, ToDo and
 
 #### Scenario: Pages not read yet
 - **WHEN** the Tasks view is shown before the pages have been read
-- **THEN** Past Due, Due Today and ToDo are shown, and Others appears once the pages are read
+- **THEN** ToDo, Due Today and Past Due are shown, and Others appears once the pages are read
 
 ### Requirement: Others
 Others SHALL hold the Next Steps items of the pages linked by page nodes outside `archive` nodes, and the open task pages, that are in no other section. Pages come in the order of the map, each with its items and then the task pages below its node; pages linked only by items of ToDo follow, and task pages below no page come last. Items copied below `root > ToDo` and task pages in ToDo, Past Due or Due Today SHALL NOT be listed. Without a ToDo node the list SHALL show Others alone.
@@ -316,3 +316,25 @@ New Task (Insert) SHALL ask for a text and add it as the first child of `root > 
 #### Scenario: Cancelled
 - **WHEN** New Task is run and the dialog is cancelled
 - **THEN** nothing is added
+
+### Requirement: Compact rows
+The rows of the list SHALL leave little room above and below their text, so that many tasks fit on the screen at once.
+
+#### Scenario: Close rows
+- **WHEN** a section lists several one-line tasks
+- **THEN** less than half a line's height separates the text of one row from the next
+
+### Requirement: Zooming the list
+The Tasks view SHALL be zoomable with Ctrl+wheel and, while it is shown, with Zoom In, Zoom Out and Reset Zoom (Ctrl++, Ctrl+-, Ctrl+0; View menu), in the same steps as the map, from 50% to 300%. The zoom SHALL scale the text, check boxes, dates, spacings and the page names of the rows and the section headings, keep the content under the pointer in place as far as it can, and be kept apart from the map's zoom. The Tasks view's zoom SHALL be remembered across restarts.
+
+#### Scenario: Ctrl+wheel
+- **WHEN** the wheel is turned up one notch over the list with Ctrl held, at 100%
+- **THEN** the list is shown at 110%, and the map's zoom is unchanged
+
+#### Scenario: Keys
+- **WHEN** Ctrl++ is pressed twice and then Ctrl+0 in the Tasks view
+- **THEN** the list is shown at 125% and then at 100%
+
+#### Scenario: Apart from the map
+- **WHEN** the Tasks view is zoomed to 150% and the map is shown
+- **THEN** the map is at its own zoom

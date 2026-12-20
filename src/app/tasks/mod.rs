@@ -16,8 +16,10 @@ use super::command::{Command, TaskCommand, open_link_url};
 use super::dialog::{ConfirmAction, InputAction};
 use super::doc::Doc;
 use super::search_panel::PanelFocus;
+use super::ui::zoom_step;
 use super::ui::{self, ContextEntry};
 use super::view::{MAP_MENU, MENUS, NODE_MENU};
+use super::viewport::{WHEEL_PIXELS_PER_STEP, ZOOM_STEPS};
 use super::{App, MapContextMenu, MapMsg, MenuOf, Message, blocking, editor, settings};
 use crate::mindmap::{MindMap, NodeId};
 use crate::pkm::commands::{self, TASK_TEMPLATE};
@@ -29,6 +31,7 @@ use crate::pkm::{self, DocType, page_file};
 use crate::{markdown, paths};
 use chrono::{Local, NaiveDate};
 use iced::keyboard::{Key, key::Named};
+use iced::mouse::ScrollDelta;
 use iced::widget::operation;
 use iced::{Point, Task};
 use std::cell::Cell;
@@ -60,6 +63,22 @@ pub enum TaskMsg {
     DragOver(TaskId),
     DragEnd,
     DragCancel,
+    /// Ctrl+wheel over the list, with the pointer's position in it.
+    ZoomWheel(ScrollDelta, Point),
+}
+
+/// How large the list is shown, and the wheel movement not yet turned into a
+/// zoom step, in notches.
+#[derive(Debug, Clone, Copy)]
+struct Zoom {
+    level: f32,
+    wheel: f32,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Zoom { level: 1.0, wheel: 0.0 }
+    }
 }
 
 /// How the list is shown: what is selected, and where it is scrolled.
@@ -157,6 +176,7 @@ struct TaskDrag {
 pub struct TaskView {
     /// Shown in place of the map.
     pub shown: bool,
+    zoom: Zoom,
     place: Place,
     folded: HashSet<Heading>,
     /// The Next Steps of the pages as last read; None before that.
@@ -190,7 +210,27 @@ pub struct TaskView {
 impl TaskView {
     /// For another map: the same view, nothing else kept.
     pub(super) fn for_new_map(&self) -> TaskView {
-        TaskView { shown: self.shown, ..TaskView::default() }
+        TaskView { shown: self.shown, zoom: self.zoom, ..TaskView::default() }
+    }
+
+    /// Takes the zoom the settings hold.
+    pub(super) fn load_zoom(&mut self) {
+        let level = settings::tasks_zoom().map_or(1.0, |z| zoom_step(ZOOM_STEPS, z, 0));
+        self.zoom = Zoom { level, wheel: 0.0 };
+    }
+
+    pub(super) fn zoom(&self) -> f32 {
+        self.zoom.level
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_scroll_for_test(&self, y: f32) {
+        self.place().scroll.set(y);
+    }
+
+    #[cfg(test)]
+    pub(super) fn scroll_for_test(&self) -> f32 {
+        self.place().scroll.get()
     }
 
     pub(super) fn sections(&self) -> &[Section] {
@@ -468,6 +508,8 @@ impl App {
             | Command::ToggleBuiltinEditor
             | Command::About
             | Command::Licenses => true,
+            // They act on the view shown.
+            Command::ZoomIn | Command::ZoomOut | Command::ZoomReset => true,
             _ => !self.tasks.shown,
         }
     }
@@ -528,7 +570,11 @@ impl App {
 
     pub(super) fn on_task_msg(&mut self, msg: TaskMsg) -> Task<Message> {
         match &msg {
-            TaskMsg::DragMove(_) | TaskMsg::DragOver(_) | TaskMsg::DragEnd | TaskMsg::DragCancel => {}
+            TaskMsg::DragMove(_)
+            | TaskMsg::DragOver(_)
+            | TaskMsg::DragEnd
+            | TaskMsg::DragCancel
+            | TaskMsg::ZoomWheel(..) => {}
             _ => {
                 (self.menu, self.context_menu) = (None, None);
                 self.search.focus = PanelFocus::Map;
@@ -567,8 +613,53 @@ impl App {
             TaskMsg::DragOver(id) => self.tasks.drag_over(&id),
             TaskMsg::DragEnd => self.task_drag_end(),
             TaskMsg::DragCancel => self.tasks.drag = None,
+            TaskMsg::ZoomWheel(delta, at) => return self.zoom_tasks_wheel(delta, at),
         }
         Task::none()
+    }
+
+    /// Zoom In, Zoom Out or Reset Zoom with the Tasks view shown.
+    pub(super) fn zoom_tasks(&mut self, cmd: Command) -> Task<Message> {
+        let level = self.tasks.zoom.level;
+        let zoom = match cmd {
+            Command::ZoomIn => zoom_step(ZOOM_STEPS, level, 1),
+            Command::ZoomOut => zoom_step(ZOOM_STEPS, level, -1),
+            _ => 1.0,
+        };
+        self.set_tasks_zoom(zoom, 0.0)
+    }
+
+    /// Ctrl+wheel: zooms by the notches turned (pixel deltas are added up),
+    /// keeping what is at the pointer, `at` in the list, where it is.
+    fn zoom_tasks_wheel(&mut self, delta: ScrollDelta, at: Point) -> Task<Message> {
+        let notches = match delta {
+            ScrollDelta::Lines { y, .. } => y,
+            ScrollDelta::Pixels { y, .. } => y / WHEEL_PIXELS_PER_STEP,
+        };
+        let zoom = &mut self.tasks.zoom;
+        if notches * zoom.wheel < 0.0 {
+            zoom.wheel = 0.0;
+        }
+        zoom.wheel += notches;
+        let steps = zoom.wheel.trunc();
+        zoom.wheel -= steps;
+        let level = zoom_step(ZOOM_STEPS, zoom.level, steps as i32);
+        self.set_tasks_zoom(level, at.y)
+    }
+
+    /// Shows the list at `zoom`, scrolled so that what was `at_y` below the
+    /// top stays there as far as the wrapping of the texts allows.
+    fn set_tasks_zoom(&mut self, zoom: f32, at_y: f32) -> Task<Message> {
+        let old = self.tasks.zoom.level;
+        if zoom == old {
+            return Task::none();
+        }
+        self.tasks.zoom.level = zoom;
+        settings::set_tasks_zoom(zoom);
+        let scroll = &self.tasks.place().scroll;
+        let y = ((scroll.get() + at_y) * zoom / old - at_y).max(0.0);
+        scroll.set(y);
+        operation::scroll_to(TASKS_SCROLL_ID, operation::AbsoluteOffset { x: 0.0, y })
     }
 
     fn open_task_menu(&mut self, of: MenuOf) {

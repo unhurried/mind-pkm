@@ -43,9 +43,9 @@ pub enum TaskId {
 /// What a section of a list is headed with.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Heading {
-    PastDue,
-    DueToday,
     ToDo,
+    DueToday,
+    PastDue,
     /// What is in none of the sections above: the Next Steps items and task
     /// pages that are not in ToDo.
     Others,
@@ -223,7 +223,7 @@ pub fn task_list(
     sections
 }
 
-/// Past Due, Due Today and ToDo; none when the map has no ToDo node.
+/// ToDo, Due Today and Past Due; none when the map has no ToDo node.
 fn todo_sections(map: &MindMap, doc_dir: Option<&Path>, task_pages: &[TaskPage], today: NaiveDate) -> Vec<Section> {
     let Some(todo) = todo_node(map) else { return Vec::new() };
     let pages = by_name(task_pages);
@@ -243,9 +243,9 @@ fn todo_sections(map: &MindMap, doc_dir: Option<&Path>, task_pages: &[TaskPage],
     let mut due_today = collection(DUE_TODAY_NODE_NAME);
     due_today.extend(due(|d, today| d == today));
     vec![
-        Section { heading: Heading::PastDue, tasks: past_due },
-        Section { heading: Heading::DueToday, tasks: due_today },
         Section { heading: Heading::ToDo, tasks: tasks(own, true) },
+        Section { heading: Heading::DueToday, tasks: due_today },
+        Section { heading: Heading::PastDue, tasks: past_due },
     ]
 }
 
@@ -590,10 +590,10 @@ mod tests {
         copy(&mut f, todo, "24/05/01 late", "P");
         refresh(&mut f);
         let list = task_list(&f.map, Some(&f.doc_dir), None, &[], false, today());
-        assert_eq!(headings(&list), [(Heading::PastDue, 1), (Heading::DueToday, 0), (Heading::ToDo, 3)]);
+        assert_eq!(headings(&list), [(Heading::ToDo, 3), (Heading::DueToday, 0), (Heading::PastDue, 1)]);
         // The overdue item in ToDo is listed there, at its place.
-        assert_eq!(texts(&list[2]), ["step A", "call the bank", "late"]);
-        let [past, step, bank] = [&list[0].tasks[0], &list[2].tasks[0], &list[2].tasks[1]];
+        assert_eq!(texts(&list[0]), ["step A", "call the bank", "late"]);
+        let [past, step, bank] = [&list[2].tasks[0], &list[0].tasks[0], &list[0].tasks[1]];
         assert_eq!(past.due, Some(("24/05/09".into(), NaiveDate::from_ymd_opt(2024, 5, 9).unwrap())));
         assert_eq!(
             (past.text.as_str(), past.origin.clone()),
@@ -623,7 +623,7 @@ mod tests {
         f.add_child(a, "a2");
         f.map.add_icon(a, ICON_CHECKMARK);
         let list = task_list(&f.map, None, None, &[], false, today());
-        let task = &list[2].tasks[0];
+        let task = &list[0].tasks[0];
         assert!(task.checked);
     }
 
@@ -651,7 +651,7 @@ mod tests {
         }
         // All of them have something to open, though.
         let list = task_list(&f.map, Some(&dir), None, &[], false, today());
-        assert!(list[2].tasks.iter().all(|t| t.opens));
+        assert!(list[0].tasks.iter().all(|t| t.opens));
     }
 
     #[test]
@@ -678,7 +678,7 @@ mod tests {
         assert_eq!(texts(others), ["one", "two", "three", "five", "step A", "from todo"]);
         assert_eq!(others.tasks[0].id, TaskId::Item(item("B", "one")));
         assert!(others.tasks.iter().all(|t| !t.in_todo));
-        let below_todo = texts(&list[2]);
+        let below_todo = texts(&list[0]);
         assert!(below_todo.contains(&"four"), "{below_todo:?}");
     }
 
@@ -690,7 +690,7 @@ mod tests {
         let list = task_list(&f.map, Some(&f.doc_dir), Some(&pages), &[], false, today());
         assert_eq!(
             headings(&list),
-            [(Heading::PastDue, 1), (Heading::DueToday, 0), (Heading::ToDo, 0), (Heading::Others, 1)]
+            [(Heading::ToDo, 0), (Heading::DueToday, 0), (Heading::PastDue, 1), (Heading::Others, 1)]
         );
         assert_eq!(texts(&list[3]), ["step A"]);
     }
@@ -717,7 +717,7 @@ mod tests {
         let list = task_list(&f.map, Some(&f.doc_dir), Some(&pages), &task_pages, false, today());
         assert_eq!(texts(list.last().unwrap()), ["step A", "Below P", "step Q", "Below Q", "Loose"]);
         // The late one is in Past Due, the pinned one is in ToDo only.
-        assert_eq!(texts(&list[0]), ["Late"]);
+        assert_eq!(texts(&list[2]), ["Late"]);
     }
 
     #[test]
@@ -912,7 +912,7 @@ mod tests {
         f.map.set_link_file(outside, &file);
         f.add_child(todo, "call");
         let list = task_list(&f.map, Some(&f.doc_dir), None, &[], false, today());
-        let pages: Vec<Option<&str>> = list[2].tasks.iter().map(|t| t.page.as_deref()).collect();
+        let pages: Vec<Option<&str>> = list[0].tasks.iter().map(|t| t.page.as_deref()).collect();
         assert_eq!(pages, [Some("P"), Some("P"), None, None]);
     }
 

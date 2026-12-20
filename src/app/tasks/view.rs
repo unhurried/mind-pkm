@@ -4,6 +4,7 @@
 use super::{FOCUSED_ROW_ID, TASKS_SCROLL_ID, TaskMsg};
 use crate::app::arrow_cursor::hand_cursor;
 use crate::app::command::Command;
+use crate::app::ctrl_wheel::ctrl_wheel;
 use crate::app::keyed_column::keyed_column;
 use crate::app::scroll_watch::scroll_watch;
 use crate::app::view::{BAR_BG, BAR_BORDER, LINK_COLOR, MAP_BG, MUTED, RED, SELECTED_BG, SELECTED_BORDER};
@@ -24,8 +25,10 @@ const SMALL_FONT_SIZE: f32 = 12.0;
 const CHECK_BOX_SIZE: f32 = 15.0;
 const DATE_WIDTH: f32 = 62.0;
 const COLUMN_SPACING: f32 = 8.0;
+/// The room above and below the content of a row.
+const ROW_PADDING_Y: f32 = 1.0;
 /// The line showing where dragged tasks go; its room is always there.
-const DROP_LINE_HEIGHT: f32 = 2.0;
+const DROP_LINE_HEIGHT: f32 = 1.0;
 /// The names of pages at the end of a row are cut to this many columns (a
 /// wide character takes two), so that they stay on one line.
 const PAGE_COLUMNS: usize = 28;
@@ -88,19 +91,24 @@ fn cut(name: &str) -> String {
 }
 
 /// `content`, showing `full` while the pointer rests on it when that was cut.
-fn with_full_name<'a>(content: impl Into<Element<'a, MapMsg>>, full: &str, shown: &str) -> Element<'a, MapMsg> {
+fn with_full_name<'a>(
+    content: impl Into<Element<'a, MapMsg>>,
+    full: &str,
+    shown: &str,
+    zoom: f32,
+) -> Element<'a, MapMsg> {
     if full == shown {
         return content.into();
     }
-    let tip = container(text(full.to_string()).size(SMALL_FONT_SIZE).shaping(Shaping::Advanced))
-        .padding([2, 6])
+    let tip = container(text(full.to_string()).size(SMALL_FONT_SIZE * zoom).shaping(Shaping::Advanced))
+        .padding([2.0 * zoom, 6.0 * zoom])
         .style(|_| container::background(Color::WHITE).border(border::color(BAR_BORDER).width(1).rounded(3)));
     tooltip(content, tip, tooltip::Position::Top).into()
 }
 
 /// A row below the task's text, where the line showing the drop place goes.
-fn drop_line<'a>(shown: bool) -> Element<'a, MapMsg> {
-    let line = container(space()).width(Fill).height(DROP_LINE_HEIGHT);
+fn drop_line<'a>(shown: bool, zoom: f32) -> Element<'a, MapMsg> {
+    let line = container(space()).width(Fill).height(DROP_LINE_HEIGHT * zoom);
     if shown { line.style(|_| container::background(SELECTED_BORDER)).into() } else { line.into() }
 }
 
@@ -119,8 +127,10 @@ impl App {
     }
 
     pub(in crate::app) fn tasks_view(&self) -> Element<'_, MapMsg> {
-        let note =
-            |note: &'static str| -> Element<'_, MapMsg> { center(text(note).size(TASK_FONT_SIZE).color(MUTED)).into() };
+        let zoom = self.tasks.zoom();
+        let note = |note: &'static str| -> Element<'_, MapMsg> {
+            center(text(note).size(TASK_FONT_SIZE * zoom).color(MUTED)).into()
+        };
         let body = match self.tasks.sections() {
             [] if !self.tasks.pages_read() => note("Reading the pages..."),
             [] => note("No tasks."),
@@ -132,24 +142,26 @@ impl App {
 
     fn task_list<'a>(&'a self, sections: &'a [Section]) -> Element<'a, MapMsg> {
         let today = Local::now().date_naive();
+        let zoom = self.tasks.zoom();
         let mut seen: HashMap<&TaskId, usize> = HashMap::new();
         let mut list = keyed_column::<RowKey, _>().width(Fill);
         for section in sections {
             let folded = self.tasks.folded.contains(&section.heading);
-            list = list.push(row_key(&section.heading), heading_row(section, folded));
+            list = list.push(row_key(&section.heading), heading_row(section, folded, zoom));
             if folded {
                 continue;
             }
             let dated = section.tasks.iter().any(|t| t.due.is_some());
             for task in &section.tasks {
                 let nth = seen.entry(&task.id).or_default();
-                list = list.push(row_key((&task.id, *nth)), self.task_row(task, today, dated));
+                list = list.push(row_key((&task.id, *nth)), self.task_row(task, today, dated, zoom));
                 *nth += 1;
             }
         }
         // A release here ends a drag even if it comes before the subscription
         // is in place (a quick click).
-        let mut list = mouse_area(container(list).padding([4, 12])).on_release(MapMsg::Tasks(TaskMsg::DragEnd));
+        let mut list =
+            mouse_area(container(list).padding([4.0 * zoom, 12.0 * zoom])).on_release(MapMsg::Tasks(TaskMsg::DragEnd));
         if self.tasks.drag.as_ref().is_some_and(|d| !d.dragging) {
             list = list.on_move(|at| MapMsg::Tasks(TaskMsg::DragMove(at)));
         }
@@ -157,42 +169,43 @@ impl App {
         // Where the list is scrolled is only remembered: no part of it is
         // left out, so there is nothing to be told.
         let everywhere = (f32::NEG_INFINITY, f32::INFINITY);
-        scroll_watch(list, TASKS_SCROLL_ID.into(), everywhere, |_| MapMsg::Tasks(TaskMsg::DragCancel))
-            .tracking(|visible| self.tasks.place().scroll.set(visible.top))
-            .into()
+        let list = scroll_watch(list, TASKS_SCROLL_ID.into(), everywhere, |_| MapMsg::Tasks(TaskMsg::DragCancel))
+            .tracking(|visible| self.tasks.place().scroll.set(visible.top));
+        // Ctrl+wheel zooms instead of scrolling.
+        ctrl_wheel(list, |delta, at| MapMsg::Tasks(TaskMsg::ZoomWheel(delta, at))).into()
     }
 
-    fn task_row<'a>(&'a self, task: &'a Task, today: NaiveDate, dated: bool) -> Element<'a, MapMsg> {
+    fn task_row<'a>(&'a self, task: &'a Task, today: NaiveDate, dated: bool, zoom: f32) -> Element<'a, MapMsg> {
         let message = |msg: fn(TaskId) -> TaskMsg| MapMsg::Tasks(msg(task.id.clone()));
         let place = self.tasks.place();
         let (selected, focused) = (place.selection.contains(&task.id), place.focus.as_ref() == Some(&task.id));
         let color = if task.checked { MUTED } else { Color::BLACK };
         let line = |content: &'a str| {
-            text(content).size(TASK_FONT_SIZE).shaping(Shaping::Advanced).wrapping(Wrapping::WordOrGlyph)
+            text(content).size(TASK_FONT_SIZE * zoom).shaping(Shaping::Advanced).wrapping(Wrapping::WordOrGlyph)
         };
 
         let on_check = message(TaskMsg::CheckClicked);
-        let mut cells = row![checkbox(task.checked).size(CHECK_BOX_SIZE).on_toggle(move |_| on_check.clone())]
-            .spacing(COLUMN_SPACING);
+        let mut cells = row![checkbox(task.checked).size(CHECK_BOX_SIZE * zoom).on_toggle(move |_| on_check.clone())]
+            .spacing(COLUMN_SPACING * zoom);
         if dated {
             let date = match &task.due {
                 Some((written, date)) => {
                     let color = if *date < today { RED } else { MUTED };
-                    text(written).size(TASK_FONT_SIZE).color(color)
+                    text(written).size(TASK_FONT_SIZE * zoom).color(color)
                 }
-                None => text("").size(TASK_FONT_SIZE),
+                None => text("").size(TASK_FONT_SIZE * zoom),
             };
-            cells = cells.push(date.width(DATE_WIDTH));
+            cells = cells.push(date.width(DATE_WIDTH * zoom));
         }
         cells = cells.push(column![line(&task.text).color(color)].width(Fill));
         let small = |content: &str| -> Element<'a, MapMsg> {
             let shown = cut(content);
             let label = text(shown.clone())
-                .size(SMALL_FONT_SIZE)
+                .size(SMALL_FONT_SIZE * zoom)
                 .color(MUTED)
                 .wrapping(Wrapping::None)
                 .shaping(Shaping::Advanced);
-            with_full_name(label, content, &shown)
+            with_full_name(label, content, &shown, zoom)
         };
         let at_the_end: Option<Element<MapMsg>> = match (&task.origin, &task.task_page) {
             // A task page: below which page, what it is, and its state.
@@ -209,7 +222,10 @@ impl App {
             (Some(origin), _) => {
                 let shown = cut(&origin.page);
                 let link = button(
-                    text(shown.clone()).size(SMALL_FONT_SIZE).wrapping(Wrapping::None).shaping(Shaping::Advanced),
+                    text(shown.clone())
+                        .size(SMALL_FONT_SIZE * zoom)
+                        .wrapping(Wrapping::None)
+                        .shaping(Shaping::Advanced),
                 )
                 .padding(0)
                 .style(|_, status| button::Style {
@@ -217,7 +233,7 @@ impl App {
                     ..Default::default()
                 })
                 .on_press(message(TaskMsg::PageClicked));
-                Some(with_full_name(hand_cursor(link), &origin.page, &shown))
+                Some(with_full_name(hand_cursor(link), &origin.page, &shown, zoom))
             }
             (None, None) => None,
         };
@@ -225,7 +241,7 @@ impl App {
             cells = cells.push(container(element).align_x(Alignment::End));
         }
 
-        let mut row = container(cells).padding([2, 8]).width(Fill).style(move |_| {
+        let mut row = container(cells).padding([ROW_PADDING_Y * zoom, 8.0 * zoom]).width(Fill).style(move |_| {
             let frame = border::color(if focused { SELECTED_BORDER } else { Color::TRANSPARENT }).width(1).rounded(4);
             let style = if selected { container::background(SELECTED_BG) } else { container::Style::default() };
             style.border(frame)
@@ -242,7 +258,7 @@ impl App {
             Some(MoveTo::After(n)) => (false, Some(n) == node),
             _ => (false, false),
         };
-        let mut area = mouse_area(column![drop_line(before), row, drop_line(after)])
+        let mut area = mouse_area(column![drop_line(before, zoom), row, drop_line(after, zoom)])
             .on_press(message(TaskMsg::Clicked))
             .on_double_click(message(TaskMsg::DoubleClicked))
             .on_right_press(message(TaskMsg::RightClicked));
@@ -253,17 +269,17 @@ impl App {
     }
 }
 
-fn heading_row(section: &Section, folded: bool) -> Element<'_, MapMsg> {
+fn heading_row(section: &Section, folded: bool, zoom: f32) -> Element<'_, MapMsg> {
     let message = |msg: fn(Heading) -> TaskMsg| MapMsg::Tasks(msg(section.heading.clone()));
     let label = row![
-        text(if folded { "▸" } else { "▾" }).size(TASK_FONT_SIZE).color(MUTED).width(CHECK_BOX_SIZE),
-        text(heading_label(&section.heading)).size(TASK_FONT_SIZE).shaping(Shaping::Advanced),
-        text(format!("({})", section.tasks.len())).size(SMALL_FONT_SIZE).color(MUTED),
+        text(if folded { "▸" } else { "▾" }).size(TASK_FONT_SIZE * zoom).color(MUTED).width(CHECK_BOX_SIZE * zoom),
+        text(heading_label(&section.heading)).size(TASK_FONT_SIZE * zoom).shaping(Shaping::Advanced),
+        text(format!("({})", section.tasks.len())).size(SMALL_FONT_SIZE * zoom).color(MUTED),
     ]
-    .spacing(COLUMN_SPACING)
+    .spacing(COLUMN_SPACING * zoom)
     .align_y(Alignment::Center);
     let heading = container(label)
-        .padding([4, 8])
+        .padding([4.0 * zoom, 8.0 * zoom])
         .width(Fill)
         .style(move |_| container::background(BAR_BG).border(border::color(BAR_BORDER).width(1).rounded(4)));
     container(
@@ -271,7 +287,7 @@ fn heading_row(section: &Section, folded: bool) -> Element<'_, MapMsg> {
             .on_press(message(TaskMsg::HeadingClicked))
             .on_right_press(MapMsg::Tasks(TaskMsg::SpaceRightClicked)),
     )
-    .padding(iced::Padding::default().top(8).bottom(2))
+    .padding(iced::Padding::default().top(8.0 * zoom).bottom(2.0 * zoom))
     .into()
 }
 

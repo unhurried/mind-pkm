@@ -243,19 +243,70 @@ fn map_commands_do_nothing_in_the_tasks_view_and_task_commands_nothing_on_the_ma
     for key in [Named::Tab, Named::F3, Named::F5, Named::F9, Named::F10] {
         t.press(key);
     }
-    for cmd in [Command::NewChild, Command::Paste, Command::PkmDeleteNow, Command::Filter, Command::ZoomIn] {
+    for cmd in [Command::NewChild, Command::Paste, Command::PkmDeleteNow, Command::Filter] {
         assert!(!t.app.enabled(cmd), "{cmd:?}");
         t.run(cmd);
     }
     assert_eq!(t.map().to_xml(), before);
     assert!(t.app.dialogs.is_empty() && t.app.node_edit.is_none());
-    for cmd in [Command::Save, Command::Undo, Command::Search, Command::Update, Command::Task(T::Complete)] {
+    for cmd in
+        [Command::Save, Command::Undo, Command::Search, Command::Update, Command::ZoomIn, Command::Task(T::Complete)]
+    {
         assert!(t.app.enabled(cmd), "{cmd:?}");
     }
     t.run(Command::ShowMap);
     assert!(!t.app.enabled(Command::Task(T::Complete)) && t.app.enabled(Command::NewChild));
     t.task(T::Complete);
     assert_eq!(t.text("P"), PAGE);
+}
+
+#[test]
+fn the_sections_come_in_the_order_todo_due_today_past_due_others() {
+    let t = with_todo();
+    let headings: Vec<String> = t.rows().into_iter().filter(|r| r.starts_with("# ")).collect();
+    let names: Vec<&str> = headings.iter().map(|h| h[2..].split(" (").next().unwrap()).collect();
+    assert_eq!(names, ["ToDo", "Due Today", "Past Due", "Others"]);
+}
+
+#[test]
+fn the_tasks_view_zooms_apart_from_the_map() {
+    let mut t = with_todo();
+    let map_zoom = t.app.viewport.zoom();
+    assert_eq!(t.app.tasks.zoom(), 1.0);
+    t.ctrl("+");
+    t.ctrl("+");
+    assert_eq!(t.app.tasks.zoom(), 1.25);
+    t.ctrl("-");
+    assert_eq!(t.app.tasks.zoom(), 1.1);
+    t.ctrl("0");
+    assert_eq!(t.app.tasks.zoom(), 1.0);
+    t.run(Command::ZoomOut);
+    assert_eq!(t.app.tasks.zoom(), 0.9);
+    assert_eq!(t.app.viewport.zoom(), map_zoom);
+    // On the map, the commands zoom the map and leave the list alone.
+    t.run(Command::ShowMap);
+    t.run(Command::ZoomIn);
+    assert_eq!(t.app.tasks.zoom(), 0.9);
+    assert_eq!(t.app.viewport.zoom(), 1.1);
+}
+
+#[test]
+fn ctrl_wheel_zooms_the_list_in_steps_and_keeps_the_point_under_the_pointer() {
+    let mut t = with_todo();
+    let up = |y| {
+        MapMsg::Tasks(TaskMsg::ZoomWheel(iced::mouse::ScrollDelta::Lines { x: 0.0, y }, iced::Point::new(10.0, 100.0)))
+    };
+    t.app.tasks.set_scroll_for_test(200.0);
+    send(&mut t.app, up(1.0));
+    assert_eq!(t.app.tasks.zoom(), 1.1);
+    assert_eq!(t.app.tasks.scroll_for_test(), (200.0 + 100.0) * 1.1 - 100.0);
+    // A movement of less than a notch does nothing until it adds up.
+    send(&mut t.app, up(0.5));
+    assert_eq!(t.app.tasks.zoom(), 1.1);
+    send(&mut t.app, up(0.5));
+    assert_eq!(t.app.tasks.zoom(), 1.25);
+    send(&mut t.app, up(-2.0));
+    assert_eq!(t.app.tasks.zoom(), 1.0);
 }
 
 #[test]
@@ -276,12 +327,12 @@ fn others_lists_the_items_that_are_not_in_todo() {
     assert_eq!(
         t.rows(),
         [
-            "# Past Due (0)",
-            "# Due Today (0)",
             "# ToDo (3)",
             "first",
             "step A",
             "step B",
+            "# Due Today (0)",
+            "# Past Due (0)",
             "# Others (3)",
             "step C",
             "step D",
@@ -673,12 +724,12 @@ fn the_due_date_is_put_in_front_of_the_task() {
     let (late, soon) = (day(-1), day(30));
     let page = format!("### Next Steps\n- {late} pay the bill\n");
     let mut t = test_with(&[("Task", &page)], |_| ());
-    assert_eq!(t.rows()[..2], ["# Past Due (1)", "pay the bill"]);
+    assert_eq!(t.rows()[2..], ["# Past Due (1)", "pay the bill"]);
     t.click("pay the bill");
     t.ctrl("d");
     assert_eq!(t.enter(&soon), late);
     assert_eq!(t.text("Task"), format!("### Next Steps\n- {soon} pay the bill\n"));
-    assert_eq!(t.rows(), ["# Past Due (0)", "# Due Today (0)", "# ToDo (0)", "# Others (1)", "pay the bill"]);
+    assert_eq!(t.rows(), ["# ToDo (0)", "# Due Today (0)", "# Past Due (0)", "# Others (1)", "pay the bill"]);
     t.ctrl("z");
     t.click("pay the bill");
     t.ctrl("d");
@@ -1124,7 +1175,7 @@ fn the_due_date_of_a_task_page_is_in_its_front_matter() {
     assert_eq!(t.enter("24/05/09"), "99/01/01");
     assert_eq!(t.text("T"), TASK_PAGE.replace("99/01/01", "24/05/09"));
     // Past due: in the list ToDo.
-    assert_eq!(t.rows()[0..2], ["# Past Due (1)", "T"]);
+    assert_eq!(t.rows()[2..4], ["# Past Due (1)", "T"]);
     t.ctrl("z");
     assert_eq!(t.text("T"), TASK_PAGE);
     t.click("T");
@@ -1161,7 +1212,7 @@ fn a_task_page_goes_to_todo_and_comes_out_again() {
     assert!(!t.app.enabled(Command::Task(T::Add)));
     // The refresh keeps the node.
     assert_eq!(t.todo(), ["T"]);
-    assert_eq!(t.rows()[..4], ["# Past Due (0)", "# Due Today (0)", "# ToDo (1)", "T"]);
+    assert_eq!(t.rows()[..4], ["# ToDo (1)", "T", "# Due Today (0)", "# Past Due (0)"]);
     assert_eq!(t.rows().len(), 4 + 1 + 6);
     t.click("T");
     t.press(Named::Space);

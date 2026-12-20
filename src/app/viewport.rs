@@ -28,7 +28,7 @@ pub(super) const NEAR_MARGIN: f32 = 400.0;
 /// The zoom levels, 100% among them.
 pub const ZOOM_STEPS: &[f32] = &[0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 /// Wheel movement in pixels (touchpads) that counts as one notch.
-const WHEEL_PIXELS_PER_STEP: f32 = 60.0;
+pub(super) const WHEEL_PIXELS_PER_STEP: f32 = 60.0;
 
 /// What the map window shows of the map: the zoom, the scroll position, the
 /// viewport's size, a pan in progress, the measured text sizes (at 100%,

@@ -124,11 +124,11 @@ With several nodes selected, Open, Delete and Add to ToDo act on all of them (De
 
 The tabs at the right end of the menu bar (or View → Map / Tasks, or Ctrl+T) switch the window between the map and the tasks. Saving, undo, the search panel and the dialogs are the same in both; the view last shown comes back on the next start. A task is either an item under a page's `### Next Steps` heading, or a [task page](#task-pages). They are in one list of four sections, each with its number of tasks and folded or unfolded with a click on its heading:
 
-- **Past Due**, **Due Today**: what `root > ToDo > Past Due` and `root > ToDo > Due Today` hold; open task pages that are due join them.
 - **ToDo**: the other children of `root > ToDo`, in the order of the map, which you change with Move.
+- **Due Today**, **Past Due**: what `root > ToDo > Due Today` and `root > ToDo > Past Due` hold; open task pages that are due join them.
 - **Others**: the items under the `### Next Steps` heading of every page on the map outside `archive`, and the open task pages, that are in none of the sections above: pages in the order of the map, each with its items and then the task pages whose node is below its node, and task pages below no page last. Show Done Tasks lists the finished task pages too.
 
-A task is listed once. A row shows the due date, the text and, at the right end, the name of the page (cut with an ellipsis when it is long; the pointer resting on it shows it whole), but not the child nodes of its node or the notes of its item.
+A task is listed once. A row shows the due date, the text and, at the right end, the name of the page (cut with an ellipsis when it is long; the pointer resting on it shows it whole), but not the child nodes of its node or the notes of its item. Ctrl+wheel, Ctrl++, Ctrl+- and Ctrl+0 (View → Zoom In / Zoom Out / Reset Zoom) zoom the list; its zoom is its own, apart from the map's, and comes back on the next start.
 
 The pages are read again whenever the view is opened, the window gets the keyboard back or a page is saved in the editor; F12 updates the search index as well.
 

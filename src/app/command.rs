@@ -162,6 +162,9 @@ impl App {
             Command::ShowTasks => return self.show_tasks(true),
             Command::ToggleTasks => return self.show_tasks(!self.tasks.shown),
             Command::Task(cmd) => return self.run_task_command(cmd),
+            Command::ZoomIn | Command::ZoomOut | Command::ZoomReset if self.tasks.shown => {
+                return self.zoom_tasks(cmd);
+            }
             Command::Undo | Command::Redo => return self.undo_or_redo(cmd == Command::Undo),
             _ => {}
         }

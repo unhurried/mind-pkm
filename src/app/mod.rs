@@ -377,6 +377,7 @@ impl App {
         });
         self.main_window = id;
         self.tasks.shown = settings::tasks_shown();
+        self.tasks.load_zoom();
         let explicit = initial.is_some();
         let task = match initial.or_else(settings::last_file) {
             Some(path) if explicit || path.exists() => self.open_path(path),

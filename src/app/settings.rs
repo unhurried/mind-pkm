@@ -17,6 +17,7 @@ const LAST_FILE_KEY: &str = "last_file=";
 const WINDOW_KEY: &str = "window=";
 // The view of the map window: the map or the tasks, and their list.
 const VIEW_KEY: &str = "view=";
+const TASKS_ZOOM_KEY: &str = "tasks_zoom=";
 const EXPORT_CSS_FILE_NAME: &str = "export.css";
 // The page editor's settings.
 const PAGE_EDITOR_KEY: &str = "page_editor=";
@@ -132,6 +133,15 @@ pub fn tasks_shown() -> bool {
 
 pub fn set_tasks_shown(shown: bool) {
     set_value(VIEW_KEY, if shown { "tasks" } else { "map" });
+}
+
+/// The zoom the Tasks view was last shown at.
+pub fn tasks_zoom() -> Option<f32> {
+    value(TASKS_ZOOM_KEY)?.parse().ok().filter(|z: &f32| z.is_finite() && *z > 0.1)
+}
+
+pub fn set_tasks_zoom(zoom: f32) {
+    set_value(TASKS_ZOOM_KEY, &zoom.to_string());
 }
 
 /// How a map was last shown.
