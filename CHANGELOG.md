@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.48.0](https://github.com/unhurried/mind-pkm/compare/v0.47.0...v0.48.0) (2026-12-20)
+
+### Features
+
+* feat(tasks): zoom the Tasks view, tighten its rows and list ToDo first ([d05f72b](https://github.com/unhurried/mind-pkm/commit/d05f72b))
+
 ## [0.47.0](https://github.com/unhurried/mind-pkm/compare/v0.46.0...v0.47.0) (2026-12-20)
 
 ### Features
