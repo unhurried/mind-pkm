@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.49.1](https://github.com/unhurried/mind-pkm/compare/v0.49.0...v0.49.1) (2026-12-20)
+
+### Bug Fixes
+
+* fix(tasks): match the Map and Tasks tabs to the menu bar look ([2883ff3](https://github.com/unhurried/mind-pkm/commit/2883ff3))
+
 ## [0.49.0](https://github.com/unhurried/mind-pkm/compare/v0.48.0...v0.49.0) (2026-12-20)
 
 ### Features
