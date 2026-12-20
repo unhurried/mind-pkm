@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.49.0](https://github.com/unhurried/mind-pkm/compare/v0.48.0...v0.49.0) (2026-12-20)
+
+### Features
+
+* feat(pkm): add the PKM command Add / Update CLAUDE.md ([ebad26f](https://github.com/unhurried/mind-pkm/commit/ebad26f))
+
 ## [0.48.0](https://github.com/unhurried/mind-pkm/compare/v0.47.0...v0.48.0) (2026-12-20)
 
 ### Features
