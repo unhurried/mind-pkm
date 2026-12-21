@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.50.0](https://github.com/unhurried/mind-pkm/compare/v0.49.1...v0.50.0) (2026-12-21)
+
+### Features
+
+* feat(editor): add Open Link to the page's right-click menu on a link ([e93c174](https://github.com/unhurried/mind-pkm/commit/e93c174))
+
 ## [0.49.1](https://github.com/unhurried/mind-pkm/compare/v0.49.0...v0.49.1) (2026-12-20)
 
 ### Bug Fixes
