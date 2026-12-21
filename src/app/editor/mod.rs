@@ -151,6 +151,8 @@ pub struct Editor {
     right_pressed_at: Point,
     /// Where the page's right-click menu is open.
     context_menu: Option<Point>,
+    /// The destination of the link the open page menu was requested on.
+    context_link: Option<String>,
     /// The image menu: where it opened and where the image is written.
     image_menu: Option<(Point, usize)>,
     /// The image pressed, until the button is released over it.
@@ -261,6 +263,7 @@ impl Editor {
             pointer_at: Point::ORIGIN,
             right_pressed_at: Point::ORIGIN,
             context_menu: None,
+            context_link: None,
             image_menu: None,
             image_press: None,
             viewer: None,
@@ -690,6 +693,13 @@ impl Editor {
             EditorMsg::CloseContextMenu => {
                 self.context_menu = None;
                 Task::none()
+            }
+            EditorMsg::OpenLink => {
+                self.context_menu = None;
+                match self.context_link.take() {
+                    Some(dest) => self.follow_link(&dest, effects),
+                    None => Task::none(),
+                }
             }
             EditorMsg::Measure => Task::none(),
             EditorMsg::PageScrolled(visible) => {

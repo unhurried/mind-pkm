@@ -811,6 +811,21 @@ Right-clicking the page SHALL open a menu (see application-shell, Context menus)
 - **WHEN** a shown image is right-clicked
 - **THEN** the image menu opens, not the page's
 
+### Requirement: Opening a link from the page menu
+Right-clicking a rendered link, in a rendered block or in the active block, SHALL add Open Link at the top of the page's context menu, which follows the link as Ctrl+click does. Right-clicking elsewhere, inside a whole-block selection, or in source mode SHALL NOT add it.
+
+#### Scenario: Opening a link
+- **WHEN** the rendered link `[see](Other.md)` is right-clicked and Open Link is chosen
+- **THEN** `Other.md` (next to the page) opens in an editor window
+
+#### Scenario: Open Link in the active block
+- **WHEN** a link in the block being edited is right-clicked
+- **THEN** the menu shows Open Link above the usual entries
+
+#### Scenario: No link under the pointer
+- **WHEN** text beside a link, or a plain paragraph, is right-clicked
+- **THEN** the menu opens without Open Link
+
 ### Requirement: Right-clicking a page selection
 Right-clicking inside a whole-block selection SHALL show the commands of the Paragraph menu. A right-click inside the selection SHALL keep it; a right-click anywhere else on the page SHALL first put the cursor where a click there would, without starting to select.
 

@@ -343,6 +343,7 @@ fn over_text_at(app: &mut App, id: window::Id, block: usize, text: &str, source:
             size: crate::app::editor::view::BODY_SIZE,
             font: crate::app::view::APP_FONT,
             map: Some(crate::markdown::content::source_map(text.len(), source)),
+            link: None,
         }],
         width: 600.0,
         align_x: Default::default(),

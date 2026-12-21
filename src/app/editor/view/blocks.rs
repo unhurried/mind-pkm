@@ -154,6 +154,7 @@ fn code_text_view<'a>(
                         size,
                         font: code_font(),
                         map: Some(map),
+                        link: None,
                     }],
                     width: width - 2.0 * CODE_PADDING,
                     align_x: Default::default(),

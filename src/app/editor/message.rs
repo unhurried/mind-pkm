@@ -72,6 +72,8 @@ pub enum EditorMsg {
     /// A right click on the page: where it landed.
     RightClicked(RightClick),
     CloseContextMenu,
+    /// Open Link of the page's right-click menu: follow the link right-clicked.
+    OpenLink,
     /// What a page's image does.
     Image(ImageMsg),
     /// The visible part of the page came near the end of the blocks built
@@ -165,8 +167,9 @@ pub enum RightClick {
     At(usize),
     /// A cell (row, column) of a rendered table: the table block, the cell.
     TableCell(usize, usize, usize),
-    /// A shown offset of the region edited as rendered text.
-    Live(usize),
+    /// A shown offset of the region edited as rendered text, and the
+    /// destination of the link there.
+    Live(usize, Option<String>),
     /// A point of the text editor of the active region or of the source mode.
     Editor(Point),
     /// Elsewhere on the page: the cursor stays.

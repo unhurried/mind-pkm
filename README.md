@@ -246,7 +246,7 @@ The file stays plain Markdown and only the edited parts change: the UTF-8 BOM an
 | Ctrl+/ | Source mode (the whole page as Markdown) |
 | Ctrl+O, Ctrl+D, F11, Ctrl+Shift+= / - / 0 | Outline, assets pane, full screen, zoom in / out / reset |
 | Ctrl+Shift+O, Ctrl+S, Ctrl+W | Open another Markdown file (in a window of its own), save, close |
-| Right-click | Cut / copy / paste (also as Markdown / plain text), select all and the inline formats; outside the selection it first puts the cursor where it was clicked |
+| Right-click | Cut / copy / paste (also as Markdown / plain text), select all and the inline formats; outside the selection it first puts the cursor where it was clicked. On a link, Open Link comes first and follows it like Ctrl+click |
 
 The menus (File, Edit, Paragraph, Format, Table, View) hold every command with its shortcut, among them Open... (any `.md` file, in the built-in editor even when PKM → Use Built-in Editor is unchecked; an error opening it is shown in the window it was opened from), Export HTML / PDF, Highlight, Inline Math, Horizontal Rule, Auto-Pair Brackets and Dark Theme. On a Japanese keyboard the shortcuts with `=` and `` ` `` also work on the keys printed `;` and `@`. Brackets and quotes are closed as you type them (Edit → Auto-Pair Brackets turns that off); with text selected, `*`, `_`, `~` and `$` enclose it. The status bar counts words and characters of the page (or the selection), each CJK character counting as a word.
 

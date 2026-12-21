@@ -89,6 +89,12 @@ impl Editor {
                 }),
                 _ => false,
             };
+        // The link under the pointer, for the menu's Open Link.
+        let link = match &target {
+            RightClick::Text => self.pointer.as_ref().and_then(|(info, p)| view::link_at(info, *p)),
+            RightClick::Live(_, link) => link.clone(),
+            _ => None,
+        };
         let sel = self.page.sel();
         let inside = |at: usize| !sel.is_empty() && sel.range().start <= at && at <= sel.range().end;
         let place = |editor: &mut Editor, at: Option<usize>| {
@@ -118,7 +124,7 @@ impl Editor {
                     let _ = self.table_cell_pressed(block, (r, c));
                 }
             }
-            RightClick::Live(at) => self.page.live_right_click(at),
+            RightClick::Live(at, _) => self.page.live_right_click(at),
             RightClick::Editor(p) => match &mut self.source {
                 Some(source) => {
                     let text = source.text();
@@ -139,6 +145,7 @@ impl Editor {
             RightClick::Page => {}
         }
         let at = self.right_pressed_at;
+        self.context_link = link.filter(|_| self.source.is_none() && !in_block_selection);
         if self.source.is_none() && self.page.active().is_some_and(|a| a.table().is_some()) {
             self.table_ui.menu = Some(at);
         } else {
@@ -179,6 +186,11 @@ impl Editor {
             }
             return Task::none();
         }
+        self.follow_link(dest, effects)
+    }
+
+    /// Follows the link to `dest`: a page, a file, a URL or a heading.
+    pub(super) fn follow_link(&mut self, dest: &str, effects: &mut Vec<Effect>) -> Task<EditorMsg> {
         if let Some(anchor) = dest.strip_prefix('#') {
             if let Some(h) = self.page.doc().heading_for_anchor(anchor) {
                 let index = self.page.doc().headings.iter().position(|x| x.block == h.block).unwrap_or(0);

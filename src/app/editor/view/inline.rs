@@ -245,7 +245,8 @@ fn text_line<'a>(
                     }
                     spans.push(span);
                 }
-                hits.push(HitRun { text: t.clone(), breaks, size, font, map: Some(map.clone()) });
+                let link = link.as_ref().map(|l| l.dest.clone());
+                hits.push(HitRun { text: t.clone(), breaks, size, font, map: Some(map.clone()), link });
             }
             Inline::FootnoteRef { label, number, source } => {
                 let size = base.size * 0.75;
@@ -255,7 +256,14 @@ fn text_line<'a>(
                         .color(p.link)
                         .link(SpanLink { dest: format!("^{label}"), at: source.start }),
                 );
-                hits.push(HitRun { text: format!("[{number}]"), breaks: Vec::new(), size, font: base.font, map: None });
+                hits.push(HitRun {
+                    text: format!("[{number}]"),
+                    breaks: Vec::new(),
+                    size,
+                    font: base.font,
+                    map: None,
+                    link: None,
+                });
             }
             _ => {}
         }

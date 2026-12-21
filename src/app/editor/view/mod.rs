@@ -25,7 +25,7 @@ mod theme;
 pub use document::Placement;
 #[cfg(test)]
 pub use hit::HitRun;
-pub use hit::{HitInfo, caret_in, hit_test, piece_key};
+pub use hit::{HitInfo, caret_in, hit_test, link_at, piece_key};
 pub use table_widths::WidthCache;
 pub use theme::{BODY_SIZE, Palette, TEXT_LINE_HEIGHT, code_font, code_text_style, region_text_style};
 

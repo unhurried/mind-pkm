@@ -60,6 +60,14 @@ pub(super) fn dialog_view(dialog: &EditorDialog, p: Palette, input_id: iced::wid
     modal(ui::dialog(content, buttons, p.dialog()), EditorMsg::Key).into()
 }
 
+/// An item of the page's right-click menu.
+#[derive(Clone, Copy)]
+enum PageMenuItem {
+    Command(EditorCommand),
+    /// Follow the link that was right-clicked.
+    OpenLink,
+}
+
 impl Editor {
     /// A cell's right-click menu at `at` in the window.
     pub(super) fn cell_menu_view(&self, at: Point, p: Palette) -> Element<'_, EditorMsg> {
@@ -74,26 +82,25 @@ impl Editor {
 
     /// The page's right-click menu at `at` in the window.
     pub(super) fn context_menu_view(&self, at: Point, p: Palette) -> Element<'_, EditorMsg> {
-        let entries = if self.context_menu_blocks {
-            MENUS
-                .iter()
-                .find(|(label, _)| *label == "Paragraph")
-                .unwrap()
-                .1
-                .iter()
-                .map(|&(label, shortcut, command)| Some((label, shortcut, command)))
-                .collect()
+        fn command(entry: ui::ContextEntry<'_, EditorCommand>) -> ui::ContextEntry<'_, PageMenuItem> {
+            entry.map(|(label, shortcut, command)| (label, shortcut, PageMenuItem::Command(command)))
+        }
+        let mut entries: Vec<ui::ContextEntry<PageMenuItem>> = Vec::new();
+        if self.context_menu_blocks {
+            let paragraph = MENUS.iter().find(|(label, _)| *label == "Paragraph").unwrap().1;
+            entries.extend(paragraph.iter().map(|&(label, shortcut, cmd)| command(Some((label, shortcut, cmd)))));
         } else {
-            ui::context_entries(MENUS, PAGE_MENU)
+            if self.context_link.is_some() {
+                entries.push(Some(("Open Link", "", PageMenuItem::OpenLink)));
+                entries.push(None);
+            }
+            entries.extend(ui::context_entries(MENUS, PAGE_MENU).into_iter().map(command));
+        }
+        let on_item = |item| match item {
+            PageMenuItem::Command(cmd) => EditorMsg::Command(cmd),
+            PageMenuItem::OpenLink => EditorMsg::OpenLink,
         };
-        ui::context_menu(
-            &entries,
-            at,
-            self.window_size,
-            p.context_menu(),
-            EditorMsg::Command,
-            EditorMsg::CloseContextMenu,
-        )
+        ui::context_menu(&entries, at, self.window_size, p.context_menu(), on_item, EditorMsg::CloseContextMenu)
     }
 
     pub(super) fn menu_bar(&self, p: Palette) -> Element<'_, EditorMsg> {

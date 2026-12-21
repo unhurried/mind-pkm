@@ -25,6 +25,18 @@ fn sel(app: &App, id: window::Id) -> Sel {
 /// The pointer over the rendered text `text` of `block`, which stands for
 /// `source`, at its start.
 fn over_text(app: &mut App, id: window::Id, block: usize, text: &str, source: std::ops::Range<usize>) {
+    over_link(app, id, block, text, source, None);
+}
+
+/// As `over_text`, the text being a link to `link`.
+fn over_link(
+    app: &mut App,
+    id: window::Id,
+    block: usize,
+    text: &str,
+    source: std::ops::Range<usize>,
+    link: Option<&str>,
+) {
     let info = crate::app::editor::view::HitInfo {
         block,
         runs: vec![crate::app::editor::view::HitRun {
@@ -33,6 +45,7 @@ fn over_text(app: &mut App, id: window::Id, block: usize, text: &str, source: st
             size: crate::app::editor::view::BODY_SIZE,
             font: crate::app::view::APP_FONT,
             map: Some(crate::markdown::content::source_map(text.len(), source)),
+            link: link.map(Into::into),
         }],
         width: 600.0,
         align_x: Default::default(),
@@ -46,7 +59,7 @@ fn a_right_click_inside_the_selection_keeps_it_for_the_menus_commands() {
     let id = open_with_f1(&mut app);
     select(&mut app, id, "world");
     // Shown offset 8: between `wo` and `rld`.
-    right_click(&mut app, id, RightClick::Live(8));
+    right_click(&mut app, id, RightClick::Live(8, None));
     assert_eq!(context_menu(&app, id), Some(AT));
     assert_eq!(sel(&app, id), Sel { anchor: 6, head: 11 });
     editor(&mut app, id, EditorMsg::Command(EditorCommand::Bold));
@@ -60,7 +73,7 @@ fn a_right_click_outside_the_selection_moves_the_cursor_there() {
     let id = open_with_f1(&mut app);
     // In the same block: the cursor goes to the clicked place.
     select(&mut app, id, "world");
-    right_click(&mut app, id, RightClick::Live(2));
+    right_click(&mut app, id, RightClick::Live(2, None));
     assert_eq!(sel(&app, id), Sel::caret(2));
     assert_eq!(context_menu(&app, id), Some(AT));
     // On another rendered block's text: into that block, where a click puts it.
@@ -172,7 +185,7 @@ fn a_right_click_on_a_rendered_table_opens_the_cell_menu() {
     assert_eq!(app.editors[&id].page.active().unwrap().table().unwrap().table.rows.len(), 3);
     assert_eq!(app.editors[&id].table_ui.menu, None);
     // In the cell being edited: the cell's menu too.
-    right_click(&mut app, id, RightClick::Live(0));
+    right_click(&mut app, id, RightClick::Live(0, None));
     assert_eq!(app.editors[&id].table_ui.menu, Some(AT));
 }
 
@@ -189,4 +202,60 @@ fn copying_a_cell_range_from_the_cell_menu() {
     assert_eq!(app.editors[&id].table_ui.menu, Some(AT));
     editor(&mut app, id, EditorMsg::Command(EditorCommand::Copy));
     assert_eq!(clipboard(&app).text.as_deref(), Some("1\t2\n3\t4"));
+}
+
+#[test]
+fn right_clicking_a_rendered_link_offers_open_link() {
+    let (mut app, f, _, _) = app_with_page("see [other](Other.md)\n\nplain\n");
+    let other = f.write_page("Other", "x");
+    let id = open_with_f1(&mut app);
+    // The link is in the rendered paragraph, the cursor in the other block.
+    click_after(&mut app, id, "plain");
+    over_link(&mut app, id, 0, "other", 5..10, Some("Other.md"));
+    right_click(&mut app, id, RightClick::Text);
+    assert_eq!(context_menu(&app, id), Some(AT));
+    assert_eq!(app.editors[&id].context_link.as_deref(), Some("Other.md"));
+    editor(&mut app, id, EditorMsg::OpenLink);
+    assert_eq!(context_menu(&app, id), None, "choosing Open Link closes the menu");
+    assert_eq!(app.editors.len(), 2);
+    assert!(app.editors.values().any(|e| e.page.path() == other));
+}
+
+#[test]
+fn right_clicking_a_link_in_the_active_block_offers_open_link() {
+    let (mut app, _f, _, _) = app_with_page("see [other](Other.md)\n");
+    let id = open_with_f1(&mut app);
+    right_click(&mut app, id, RightClick::Live(6, Some("Other.md".into())));
+    assert_eq!(app.editors[&id].context_link.as_deref(), Some("Other.md"));
+    // Another right click, off the link, forgets it.
+    right_click(&mut app, id, RightClick::Live(1, None));
+    assert_eq!(app.editors[&id].context_link, None);
+}
+
+#[test]
+fn open_link_follows_a_heading_anchor_and_needs_no_ctrl() {
+    let (mut app, _f, _, _) = app_with_page("[go](#part-b)\n\n# Part A\n\n# Part B\n");
+    let id = open_with_f1(&mut app);
+    over_link(&mut app, id, 0, "go", 1..3, Some("#part-b"));
+    right_click(&mut app, id, RightClick::Text);
+    editor(&mut app, id, EditorMsg::OpenLink);
+    let at = page_text(&app, id).find("# Part B").unwrap();
+    assert_eq!(sel(&app, id), Sel::caret(at));
+}
+
+#[test]
+fn right_clicking_text_that_is_no_link_or_selected_blocks_offers_no_open_link() {
+    let (mut app, _f, _, _) = app_with_page("see [other](Other.md)\n\nplain\n");
+    let id = open_with_f1(&mut app);
+    over_text(&mut app, id, 1, "plain", 23..28);
+    right_click(&mut app, id, RightClick::Text);
+    assert_eq!(app.editors[&id].context_link, None);
+    editor(&mut app, id, EditorMsg::OpenLink);
+    assert_eq!(app.editors.len(), 1, "nothing to open");
+    // A link inside a whole-block selection gets the Paragraph menu instead.
+    app.editors.get_mut(&id).unwrap().page.select_blocks(0, 1);
+    over_link(&mut app, id, 0, "other", 5..10, Some("Other.md"));
+    right_click(&mut app, id, RightClick::Text);
+    assert!(app.editors[&id].context_menu_blocks);
+    assert_eq!(app.editors[&id].context_link, None);
 }

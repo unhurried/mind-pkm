@@ -765,7 +765,8 @@ impl Widget<EditorMsg, Theme, Renderer> for LiveText<'_> {
                 } else if let Some(p) = cursor.position_over(bounds) {
                     state.focus = Some(Focus::now());
                     state.preferred_x = None;
-                    shell.publish(EditorMsg::RightClicked(RightClick::Live(hit(state, p))));
+                    let link = self.link_at(state, p - bounds.position()).map(|(dest, _)| dest);
+                    shell.publish(EditorMsg::RightClicked(RightClick::Live(hit(state, p), link)));
                     shell.capture_event();
                 }
             }

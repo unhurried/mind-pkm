@@ -27,6 +27,8 @@ pub struct HitRun {
     pub font: Font,
     /// None for text that is no source (a bullet, an emoji's image...).
     pub map: Option<SourceMap>,
+    /// The destination of the link this text is, if it is one.
+    pub link: Option<String>,
 }
 
 /// A piece of text laid out as the rendered text widget lays it out.
@@ -77,6 +79,12 @@ pub fn caret_in(info: &HitInfo, p: Point) -> Option<iced::Rectangle> {
     Some(iced::Rectangle::new(Point::new(x - 1.0, run.line_top), Size::new(2.0, run.line_height)))
 }
 
+/// The destination of the link the point is over in a piece of text.
+pub fn link_at(info: &HitInfo, p: Point) -> Option<String> {
+    let span = hit_paragraph(info).hit_span(p)?;
+    info.runs.get(span)?.link.clone()
+}
+
 /// The source offset a point in a piece of text stands for.
 pub fn hit_test(info: &HitInfo, p: Point) -> Option<usize> {
     let paragraph = hit_paragraph(info);
@@ -109,7 +117,21 @@ mod tests {
             size: BODY_SIZE,
             font: APP_FONT,
             map: Some(content::source_map(text.len(), source)),
+            link: None,
         }
+    }
+
+    #[test]
+    fn the_link_under_a_point_is_found_by_its_run() {
+        // "see other" from `see [other](Other.md)`: "other" is the link.
+        let mut link = run("other", 5..10);
+        link.link = Some("Other.md".into());
+        let info =
+            HitInfo { block: 0, runs: vec![run("see ", 0..4), link], width: 1000.0, align_x: Alignment::Default };
+        assert_eq!(link_at(&info, Point::new(1.0, 5.0)), None);
+        assert_eq!(link_at(&info, Point::new(50.0, 5.0)).as_deref(), Some("Other.md"));
+        // Beside the text, past the end of the line.
+        assert_eq!(link_at(&info, Point::new(900.0, 5.0)), None);
     }
 
     #[test]
