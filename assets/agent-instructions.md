@@ -18,6 +18,16 @@ This file is written by Mind PKM (PKM > Add / Update CLAUDE.md) and replaced whe
 - The map is the `.mm` file for this directory (usually next to it or inside it). Its `root > config > docDirPath` names this directory.
 - Stay inside this directory. Ask before deleting anything; do not remove a page's `.assets/` apart from its page.
 
+## Commands
+
+If `mind-pkm` (on Windows `mind-pkm.exe`) can be run, prefer it to searching files or editing the map by hand. It prints JSON; `mind-pkm help` lists all options:
+
+- `mind-pkm search KEYWORD...` searches the pages with the full-text index (`--scope attachments` or `all`: also PDF and Office files). The first search builds the index and can take minutes.
+- `mind-pkm tasks` lists the tasks: ToDo, Due Today, Past Due and the others.
+- `mind-pkm add-todo TEXT` adds a task at the top of ToDo; with `--page NAME` also to that page's Next Steps.
+
+They use the map last opened in Mind PKM. `--map FILE` names another one, and `--dir DIR` this directory if the path in the map does not exist on this machine.
+
 ## The map
 
 - The map is a Freeplane XML file. A **page node** has the text `<name>` and links `<name>.md`; a **directory node** links `<name>/`. Links are relative to the map file. Nodes below a node named `archive` are hidden by default.
