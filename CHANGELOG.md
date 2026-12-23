@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.51.0](https://github.com/unhurried/mind-pkm/compare/v0.50.0...v0.51.0) (2026-12-23)
+
+### Features
+
+* feat(cli): add search, tasks and add-todo commands that print JSON ([3ea8356](https://github.com/unhurried/mind-pkm/commit/3ea8356))
+* feat(map): follow outside changes to the map file and recover unsaved edits after a crash ([fa34704](https://github.com/unhurried/mind-pkm/commit/fa34704))
+
+### Bug Fixes
+
+* fix(editor): paste one line that starts with a tab as text ([5238052](https://github.com/unhurried/mind-pkm/commit/5238052))
+
 ## [0.50.0](https://github.com/unhurried/mind-pkm/compare/v0.49.1...v0.50.0) (2026-12-21)
 
 ### Features
