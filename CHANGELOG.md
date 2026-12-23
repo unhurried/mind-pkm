@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.52.0](https://github.com/unhurried/mind-pkm/compare/v0.51.0...v0.52.0) (2026-12-23)
+
+### Features
+
+* feat(pkm): write an agent skill with CLAUDE.md and remove the search, tasks and add-todo commands of the exe ([a69478f](https://github.com/unhurried/mind-pkm/commit/a69478f))
+
 ## [0.51.0](https://github.com/unhurried/mind-pkm/compare/v0.50.0...v0.51.0) (2026-12-23)
 
 ### Features
