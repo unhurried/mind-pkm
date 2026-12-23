@@ -28,6 +28,7 @@ mod node_edit;
 mod placed;
 mod press_point;
 pub mod profile;
+mod recovery;
 mod right_press;
 mod scroll_watch;
 mod search_panel;
@@ -56,6 +57,7 @@ use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::text_editor;
 use iced::{Point, Size, Subscription, Task, window};
 use node_edit::NodeEdit;
+use recovery::Recovery;
 use search_panel::{PanelFocus, SearchMsg, SearchPanel};
 use settings::WindowGeometry;
 use std::collections::{BTreeMap, VecDeque};
@@ -298,6 +300,8 @@ pub struct App {
     /// The clipboard with rich text, images and files, for the editors.
     system_clipboard: std::sync::Arc<std::sync::Mutex<Box<dyn editor::clipboard::ClipboardBackend>>>,
     doc: Option<Doc>,
+    /// The recovery copy of the map while it has unsaved edits.
+    recovery: Recovery,
     /// The generation given to the last opened document.
     next_generation: u64,
     /// The queued dialogs; the first one is shown.
@@ -344,6 +348,7 @@ impl App {
     fn boot(initial: Option<PathBuf>, window: WindowGeometry) -> (Self, Task<Message>) {
         let mut app = App::new(recycle);
         app.editor_prefs = EditorPrefs::load();
+        app.recovery = Recovery::new(settings::config_dir());
         let task = app.start(initial, window);
         (app, task)
     }
@@ -379,9 +384,12 @@ impl App {
         self.tasks.shown = settings::tasks_shown();
         self.tasks.load_zoom();
         let explicit = initial.is_some();
-        let task = match initial.or_else(settings::last_file) {
-            Some(path) if explicit || path.exists() => self.open_path(path),
-            _ => Task::none(),
+        let map = initial.or_else(settings::last_file).filter(|path| explicit || path.exists());
+        let task = match map {
+            // A new map lost in a crash comes before the last opened one.
+            map if !explicit && self.offer_untitled(map.clone()) => Task::none(),
+            Some(path) => self.open_path(path),
+            None => Task::none(),
         };
         Task::batch([opened.discard(), task])
     }
@@ -398,6 +406,7 @@ impl App {
             renders: RenderCache::default(),
             system_clipboard: std::sync::Arc::new(std::sync::Mutex::new(editor::clipboard::default_backend())),
             doc: None,
+            recovery: Recovery::default(),
             next_generation: 0,
             dialogs: VecDeque::new(),
             node_edit: None,
@@ -646,12 +655,17 @@ impl App {
                 Task::none()
             }
             MapMsg::CloseRequested => self.guard_unsaved(AfterUnsaved::Exit),
-            MapMsg::Focused if self.tasks.shown => self.read_pages(),
-            MapMsg::Focused => Task::none(),
+            MapMsg::Focused => match self.check_map_file() {
+                Some(reloaded) => reloaded,
+                None if self.tasks.shown => self.read_pages(),
+                None => Task::none(),
+            },
             MapMsg::Tick => {
+                let map = self.check_map_file().unwrap_or_else(Task::none);
+                self.recovery_tick();
                 let pages = self.editors_tick();
                 let due = self.doc.as_ref().is_some_and(|d| d.refresh_due(UPDATE_INTERVAL));
-                Task::batch([pages, if due { self.start_update(false) } else { Task::none() }])
+                Task::batch([map, pages, if due { self.start_update(false) } else { Task::none() }])
             }
             MapMsg::NodeEdit(action) => {
                 self.node_edit_action(action);

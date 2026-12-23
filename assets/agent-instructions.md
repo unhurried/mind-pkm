@@ -24,7 +24,7 @@ This file is written by Mind PKM (PKM > Add / Update CLAUDE.md) and replaced whe
 - `root > ToDo` holds the task list. Under a page node, the first children are the items of the page's `### Next Steps`; Mind PKM syncs them (F12, and every few minutes), so do not rebuild ToDo or those children by hand.
 - Renaming, moving or deleting a page: update its node's text and `LINK`, and the ToDo items `<task> (<page>)` that link it. Deleting a page that has child nodes or hand-made ToDo items: ask first.
 - Edit the `.mm` file directly only when needed, and change only the nodes concerned: keep its encoding, line endings, attribute order, links and every other node. Write non-ASCII characters as `&#x…;`; give a new node an unused `ID_` + digits id and `CREATED` / `MODIFIED` as epoch milliseconds. Make a backup first, then parse the file as XML and check the parents, order and links of what you changed.
-- Mind PKM may have the map open: tell the user to reload it (File > Open) after you change it, and not to save over your change.
+- Mind PKM may have the map open. It reads a changed map again by itself; when the user has unsaved changes there it asks which version to keep, so write the whole file at once and tell the user what you changed.
 
 ## Pages
 

@@ -9,6 +9,7 @@ use crate::paths;
 use crate::xml::{self, Element, XNode};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -108,6 +109,61 @@ fn new_version() -> u64 {
     NEXT_VERSION.fetch_add(1, Ordering::Relaxed)
 }
 
+/// The content a map's file had when it was last read or written, to notice
+/// that another application changed it since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileVersion {
+    modified: Option<SystemTime>,
+    len: u64,
+    hash: u64,
+}
+
+impl FileVersion {
+    fn new(modified: Option<SystemTime>, content: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(content);
+        FileVersion { modified, len: content.len() as u64, hash: hasher.finish() }
+    }
+
+    /// The content's part of the version as text, for `from_text`.
+    pub fn to_text(&self) -> String {
+        format!("{} {:x}", self.len, self.hash)
+    }
+
+    /// A version without its time: `changed` reads the file to compare it.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let (len, hash) = text.trim().split_once(' ')?;
+        Some(FileVersion { modified: None, len: len.parse().ok()?, hash: u64::from_str_radix(hash, 16).ok()? })
+    }
+
+    /// The version `path` has now; None when it can't be read.
+    pub fn read(path: &Path) -> Option<Self> {
+        // The time first: a change after it is noticed by the next look.
+        let modified = modified_time(path);
+        Some(Self::new(modified, &std::fs::read(path).ok()?))
+    }
+
+    /// The version `path` has now if its content isn't this one's; None also
+    /// when it is missing. The file is read only when its time or length
+    /// differ, and the time of the same content written again is taken over.
+    pub fn changed(&mut self, path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        if metadata.modified().ok() == self.modified && metadata.len() == self.len {
+            return None;
+        }
+        let now = Self::read(path)?;
+        if (now.len, now.hash) != (self.len, self.hash) {
+            return Some(now);
+        }
+        *self = now;
+        None
+    }
+}
+
+fn modified_time(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 fn now_millis() -> String {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0).to_string()
 }
@@ -135,11 +191,50 @@ impl MindMap {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_version(path).map(|(map, _)| map)
+    }
+
+    /// The map in the file `path`, with the version of the file.
+    pub fn load_version(path: &Path) -> Result<(Self, FileVersion), String> {
+        // The time first: a change after it is noticed by the next look.
+        let modified = modified_time(path);
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let text = String::from_utf8_lossy(&bytes);
         let mut map = Self::parse(&text)?;
         map.set_path(path);
-        Ok(map)
+        Ok((map, FileVersion::new(modified, &bytes)))
+    }
+
+    /// This map, read from the file of `open` again, with the node ids of
+    /// `open`: a node with the Freeplane ID of one of its nodes has that
+    /// node's id, any other an id no node of `open` ever had.
+    pub fn renumbered_like(self, open: &MindMap) -> MindMap {
+        let bound = open.id_bound();
+        let id_of = |id: NodeId| open.find_by_freeplane_id(self.freeplane_id(id)).unwrap_or(bound + id);
+        let item_of = |item: &Item| match item {
+            Item::Child(c) => Item::Child(id_of(*c)),
+            xml => xml.clone(),
+        };
+        let mut nodes: Vec<Option<Arc<Node>>> = vec![None; bound + self.nodes.len()];
+        for (id, node) in self.nodes.iter().enumerate() {
+            let Some(node) = node else { continue };
+            nodes[id_of(id)] = Some(Arc::new(Node {
+                attrs: node.attrs.clone(),
+                items: node.items.iter().map(item_of).collect(),
+                parent: node.parent.map(id_of),
+            }));
+        }
+        MindMap {
+            root: id_of(self.root),
+            map_items: self.map_items.iter().map(item_of).collect(),
+            ids: Arc::new(self.ids.iter().map(|(fid, &id)| (fid.clone(), id_of(id))).collect()),
+            nodes,
+            version: new_version(),
+            prolog: self.prolog,
+            map_attrs: self.map_attrs,
+            epilog: self.epilog,
+            path: self.path,
+        }
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -253,12 +348,22 @@ impl MindMap {
 
     /// Writes the map to `path` (through a temporary file, so a failed write
     /// never leaves a truncated map behind) and makes it the map's path.
-    pub fn save(&mut self, path: &Path) -> Result<(), String> {
-        let tmp = path.with_extension("mm.tmp");
-        std::fs::write(&tmp, self.to_xml()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    /// Returns the version the file has then.
+    pub fn save(&mut self, path: &Path) -> Result<FileVersion, String> {
+        let version = self.write_copy(path)?;
         self.set_path(path);
-        Ok(())
+        Ok(version)
+    }
+
+    /// Writes the map to `path` as `save` does, keeping the map's own path.
+    pub fn write_copy(&self, path: &Path) -> Result<FileVersion, String> {
+        let tmp = path.with_extension("mm.tmp");
+        let xml = self.to_xml();
+        std::fs::write(&tmp, &xml).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        // Moving the file keeps its time.
+        let version = FileVersion::new(modified_time(&tmp), xml.as_bytes());
+        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(version)
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -267,6 +372,11 @@ impl MindMap {
 
     pub(crate) fn set_path(&mut self, path: &Path) {
         self.path = Some(path.to_path_buf());
+    }
+
+    /// Makes it a map that was never saved.
+    pub(crate) fn clear_path(&mut self) {
+        self.path = None;
     }
 
     /// The directory relative links are resolved against.
@@ -848,5 +958,51 @@ mod tests {
         let rc = reread.children(reread.root())[0];
         assert_eq!(reread.text(rc), "child");
         assert!(reread.is_folded(rc));
+    }
+
+    #[test]
+    fn a_file_has_changed_only_with_its_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.mm");
+        let mut saved = MindMap::new("root").save(&path).unwrap();
+        assert_eq!(MindMap::load_version(&path).unwrap().1, saved);
+        assert_eq!(saved.changed(&path), None);
+        // Touched only.
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        assert_eq!((saved.changed(&path), saved.modified), (None, Some(later)));
+        let text = std::fs::read_to_string(&path).unwrap().replace("root", "ROOT");
+        std::fs::write(&path, text).unwrap();
+        let mut now = saved.changed(&path).unwrap();
+        assert_eq!(now.changed(&path), None);
+        // Written down and read back.
+        let mut read = FileVersion::from_text(&now.to_text()).unwrap();
+        assert_eq!((read.changed(&path), read), (None, now));
+        assert!(FileVersion::default().changed(&path).is_some());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(saved.changed(&path), None);
+    }
+
+    #[test]
+    fn a_map_read_again_keeps_the_ids_of_its_nodes() {
+        let mut open = MindMap::new("root");
+        let root = open.root();
+        let (a, b) = (open.add_child(root, "a"), open.add_child(root, "b"));
+        let gone = open.add_child(b, "gone");
+        let mut file = MindMap::parse(&open.to_xml()).unwrap();
+        let of = |map: &MindMap, id| map.find_by_freeplane_id(open.freeplane_id(id)).unwrap();
+        file.delete(of(&file, gone));
+        let new = file.add_child(of(&file, a), "new");
+        let new_id = file.freeplane_id(new).to_string();
+        let xml = file.to_xml();
+        let mut again = file.renumbered_like(&open);
+        assert_eq!(again.to_xml(), xml);
+        assert_eq!((again.root(), again.children(root)), (root, vec![a, b]));
+        assert!(!again.exists(gone));
+        let new = again.find_by_freeplane_id(&new_id).unwrap();
+        assert!(new >= open.id_bound());
+        assert_eq!((again.children(a), again.parent(new)), (vec![new], Some(a)));
+        // Nodes made later get ids of their own.
+        assert!(!open.exists(again.add_child(root, "c")));
     }
 }

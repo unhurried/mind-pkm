@@ -1,7 +1,7 @@
 //! Rendering: the menu bar, the mind map, the search panel, dialogs.
 
 use super::command::{Command, TaskCommand};
-use super::dialog::Dialog;
+use super::dialog::{Dialog, MapChanged};
 use super::doc::{Doc, Draft};
 use super::drag::DropPlace;
 use super::layout::{MapLayout, NodeBox};
@@ -762,6 +762,29 @@ impl App {
                     answer("Don't Save", false, MapMsg::DialogDiscard),
                     cancel("Cancel"),
                 ],
+            ),
+            Dialog::MapChanged(_, MapChanged::Noticed) => (
+                text("The map file was changed by another application. Reload it, losing your changes?")
+                    .size(13)
+                    .into(),
+                vec![answer("Reload", true, MapMsg::DialogDiscard), cancel("Keep Mine")],
+            ),
+            Dialog::MapChanged(_, MapChanged::Saving(_)) => (
+                text(
+                    "The map file was changed by another application. Overwrite it with your map, \
+                     or reload it, losing your changes?",
+                )
+                .size(13)
+                .into(),
+                vec![
+                    answer("Overwrite", false, MapMsg::DialogSave),
+                    answer("Reload", false, MapMsg::DialogDiscard),
+                    cancel("Cancel"),
+                ],
+            ),
+            Dialog::Restore { text: question, .. } => (
+                text(question.clone()).size(13).into(),
+                vec![answer("Restore", true, MapMsg::DialogSave), answer("Discard", false, MapMsg::DialogDiscard)],
             ),
             Dialog::Unsaved(_) => (
                 text("The map has unsaved changes. Save them?").size(13).into(),

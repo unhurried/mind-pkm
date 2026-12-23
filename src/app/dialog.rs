@@ -3,7 +3,7 @@
 
 use super::file::AfterUnsaved;
 use super::{App, DIALOG_INPUT_ID, Message};
-use crate::mindmap::{MindMap, NodeId};
+use crate::mindmap::{FileVersion, MindMap, NodeId};
 use crate::pkm::commands;
 use crate::pkm::tasks::{PageItem, TaskId};
 use crate::pkm::{DocType, filter::Filter};
@@ -27,6 +27,31 @@ pub enum Dialog {
     Unsaved(AfterUnsaved),
     /// Ending the application with pages that have unsaved changes: their names.
     UnsavedPages(Vec<String>),
+    /// The map has unsaved edits, and another application changed its file to
+    /// this version.
+    MapChanged(FileVersion, MapChanged),
+    /// A recovery copy was left; `then` is the map to open if it is discarded.
+    Restore {
+        text: String,
+        then: Option<PathBuf>,
+    },
+}
+
+impl Dialog {
+    /// Whether it is answered only by its own buttons, not by Enter.
+    fn needs_a_choice(&self) -> bool {
+        use Dialog::{MapChanged, Restore, Unsaved, UnsavedPages};
+        matches!(self, Unsaved(_) | UnsavedPages(_) | MapChanged(..) | Restore { .. })
+    }
+}
+
+/// What a question about the map's changed file goes on with.
+#[derive(Debug, Clone, Copy)]
+pub enum MapChanged {
+    /// It was noticed; nothing waits for it.
+    Noticed,
+    /// Saving, and then what saving was for.
+    Saving(Option<AfterUnsaved>),
 }
 
 /// What a confirmation dialog does on Yes.
@@ -100,12 +125,10 @@ impl App {
     }
 
     pub(super) fn dialog_ok(&mut self) -> Task<Message> {
-        // The unsaved changes questions are answered only by their own buttons.
-        if matches!(self.dialogs.front(), Some(Dialog::Unsaved(_) | Dialog::UnsavedPages(_))) {
+        if self.dialogs.front().is_some_and(Dialog::needs_a_choice) {
             return Task::none();
         }
         let task = match self.dialogs.pop_front() {
-            None | Some(Dialog::Message(_) | Dialog::Unsaved(_) | Dialog::UnsavedPages(_)) => Task::none(),
             Some(Dialog::Confirm { action, .. }) => match action {
                 ConfirmAction::DeleteDocs(targets) => self.delete_docs(&targets),
                 ConfirmAction::CompleteTasks(ids) => self.complete_tasks(ids, true),
@@ -120,14 +143,23 @@ impl App {
                 }
             },
             Some(Dialog::Input { value, action, .. }) => self.input_done(Some(value), action),
+            _ => Task::none(),
         };
         Task::batch([task, self.after_dialog()])
     }
 
     /// Cancel, No, or Esc: closes the shown dialog (the unsaved changes
-    /// question keeping the changes).
+    /// question keeping the changes, the one about a changed map file the open
+    /// map). The question about a recovery copy stays: it has no such answer.
     pub(super) fn dialog_cancel(&mut self) -> Task<Message> {
+        if matches!(self.dialogs.front(), Some(Dialog::Restore { .. })) {
+            return Task::none();
+        }
         let task = match self.dialogs.pop_front() {
+            Some(Dialog::MapChanged(seen, MapChanged::Noticed)) => {
+                self.accept_map_file(seen);
+                Task::none()
+            }
             Some(Dialog::Input { action, .. }) => self.input_done(None, action),
             _ => Task::none(),
         };
@@ -146,8 +178,28 @@ impl App {
             errors.into_iter().for_each(|e| self.message(e));
             return Task::none();
         }
+        match self.dialogs.front() {
+            Some(Dialog::Restore { .. }) => {
+                self.dialogs.pop_front();
+                return self.restore_recovery();
+            }
+            Some(&Dialog::MapChanged(seen, MapChanged::Saving(then))) => {
+                self.dialogs.pop_front();
+                self.accept_map_file(seen);
+                return self.save(then);
+            }
+            _ => {}
+        }
         let Some(after) = self.take_unsaved_dialog() else { return Task::none() };
         self.save(Some(after))
+    }
+
+    /// The open map is to replace this version of its file: only another
+    /// change of the file is asked about again.
+    fn accept_map_file(&mut self, seen: FileVersion) {
+        if let Some(doc) = &mut self.doc {
+            doc.set_file_version(Some(seen));
+        }
     }
 
     /// Unsaved changes: discard them and go on. The map stays marked as
@@ -157,6 +209,19 @@ impl App {
         if matches!(self.dialogs.front(), Some(Dialog::UnsavedPages(_))) {
             self.dialogs.pop_front();
             return self.exit();
+        }
+        match self.dialogs.front() {
+            Some(Dialog::Restore { then, .. }) => {
+                let then = then.clone();
+                self.dialogs.pop_front();
+                return self.discard_recovery(then);
+            }
+            Some(Dialog::MapChanged(..)) => {
+                self.dialogs.pop_front();
+                let reloaded = self.reload_map();
+                return self.report(reloaded).unwrap_or_else(Task::none);
+            }
+            _ => {}
         }
         let Some(after) = self.take_unsaved_dialog() else { return Task::none() };
         self.after_unsaved(after)

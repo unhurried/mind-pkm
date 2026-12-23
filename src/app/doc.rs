@@ -8,7 +8,7 @@
 
 use super::layout::{self, MapLayout};
 use super::view;
-use crate::mindmap::{MindMap, NodeId};
+use crate::mindmap::{FileVersion, MindMap, NodeId};
 use crate::pkm::steps::PageEdit;
 use crate::pkm::{self, commands, filter::Filter};
 use iced::{Rectangle, Size};
@@ -29,8 +29,11 @@ pub struct Doc {
     focus: NodeId,
     filter: Filter,
     layout: MapLayout,
-    /// Changed since last saved.
-    dirty: bool,
+    /// What changed since last saved.
+    unsaved: Unsaved,
+    /// The map's file as last read or written, or as the user chose to
+    /// overwrite it; None when it isn't known.
+    file: Option<FileVersion>,
     /// When the last Next Steps / search index refresh started, and whether
     /// the map has been edited since.
     last_refresh: Instant,
@@ -48,6 +51,16 @@ pub struct Doc {
     /// The anchor of the last Shift+click range, with the selection it made:
     /// the next Shift+click starts from it while the selection is unchanged.
     range: Option<(NodeId, Vec<NodeId>)>,
+}
+
+/// What a map has that its file has not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Unsaved {
+    Nothing,
+    /// Only what the Next Steps refresh changed, which can be made again.
+    Refresh,
+    /// Edits of the user.
+    Edits,
 }
 
 /// What a layout depends on: the map (its version), the filter, the margin,
@@ -74,7 +87,7 @@ pub struct Draft {
 struct Checkpoint {
     serial: u64,
     state: Selected,
-    dirty: bool,
+    unsaved: Unsaved,
     edited: bool,
 }
 
@@ -103,7 +116,8 @@ impl Doc {
             focus: root,
             filter: Filter::HideArchive,
             layout: MapLayout::default(),
-            dirty: false,
+            unsaved: Unsaved::Nothing,
+            file: None,
             last_refresh: Instant::now(),
             edited_since_refresh: false,
             undo: VecDeque::new(),
@@ -150,7 +164,58 @@ impl Doc {
 
     /// Changed since last saved.
     pub(super) fn dirty(&self) -> bool {
-        self.dirty
+        self.unsaved != Unsaved::Nothing
+    }
+
+    /// Whether there are unsaved edits of the user: not only changes of the
+    /// Next Steps refresh.
+    pub(super) fn has_unsaved_edits(&self) -> bool {
+        self.unsaved == Unsaved::Edits
+    }
+
+    // --- The file ---
+
+    /// Takes `file` as the version of the map's file that is known, and may
+    /// be overwritten.
+    pub(super) fn set_file_version(&mut self, file: Option<FileVersion>) {
+        self.file = file;
+    }
+
+    pub(super) fn file_version(&self) -> Option<FileVersion> {
+        self.file
+    }
+
+    /// The version of the map's file if another application changed it.
+    pub(super) fn file_changed(&mut self) -> Option<FileVersion> {
+        self.file.as_mut()?.changed(self.map.path()?)
+    }
+
+    /// Reads the map's file again, losing what is unsaved. The nodes keep
+    /// their ids, so the selection stays, and the folding stays as it is
+    /// shown. The undo history ends: its steps would bring back the map
+    /// without what the other application changed.
+    pub(super) fn reload(&mut self) -> Result<(), String> {
+        let path = self.map.path().ok_or("the map has no file")?;
+        let (map, file) = MindMap::load_version(path)?;
+        let mut map = map.renumbered_like(&self.map);
+        for id in map.preorder(map.root()) {
+            if self.map.exists(id) {
+                map.set_folded(id, self.map.is_folded(id));
+            }
+        }
+        self.map = map;
+        self.file = Some(file);
+        self.forget_undo();
+        self.unsaved = Unsaved::Nothing;
+        // The pages may have changed with the map.
+        self.edited_since_refresh = true;
+        Ok(())
+    }
+
+    /// The map is a recovery copy: its edits are unsaved.
+    pub(super) fn mark_restored(&mut self) {
+        self.unsaved = Unsaved::Edits;
+        self.edited_since_refresh = true;
     }
 
     /// Whether the map has been edited since the last Next Steps / search
@@ -175,7 +240,7 @@ impl Doc {
     /// Saves the map to `path`; it has no unsaved changes then.
     pub(super) fn save(&mut self, path: &Path) -> Result<(), String> {
         let path_changed = self.map.path() != Some(path);
-        self.map.save(path)?;
+        self.file = Some(self.map.save(path)?);
         if path_changed {
             // A background refresh can resolve links in these maps before
             // Undo or Redo restores them.
@@ -185,7 +250,7 @@ impl Doc {
                 map.set_path(path);
             }
         }
-        self.dirty = false;
+        self.unsaved = Unsaved::Nothing;
         Ok(())
     }
 
@@ -203,7 +268,7 @@ impl Doc {
     fn record(&mut self, before: MindMap) -> u64 {
         self.push_undo(before);
         self.redo.clear();
-        self.dirty = true;
+        self.unsaved = Unsaved::Edits;
         self.edited_since_refresh = true;
         self.serial
     }
@@ -212,7 +277,7 @@ impl Doc {
         self.serial += 1;
         let state = Selected { map, selection: self.selection.clone(), focus: self.focus, pages: Vec::new() };
         let checkpoint =
-            Checkpoint { serial: self.serial, state, dirty: self.dirty, edited: self.edited_since_refresh };
+            Checkpoint { serial: self.serial, state, unsaved: self.unsaved, edited: self.edited_since_refresh };
         self.undo.push_back(checkpoint);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.pop_front();
@@ -222,7 +287,9 @@ impl Doc {
     /// Makes `state` current, returning the current map with its selection.
     /// The map is unsaved then, unless it is the same.
     fn restore(&mut self, state: Selected) -> Selected {
-        self.dirty |= state.map.version() != self.map.version();
+        if state.map.version() != self.map.version() {
+            self.unsaved = Unsaved::Edits;
+        }
         let map = self.replace_map(state.map);
         let selection = std::mem::replace(&mut self.selection, state.selection);
         let focus = std::mem::replace(&mut self.focus, state.focus);
@@ -248,13 +315,13 @@ impl Doc {
     /// Makes a change of the map that goes with changes just made in pages, as
     /// one undo step. The map is unsaved only if the change did something.
     pub(super) fn change_with_pages<T>(&mut self, made: Vec<PageEdit>, change: impl FnOnce(&mut MindMap) -> T) -> T {
-        let (dirty, version) = (self.dirty, self.map.version());
+        let (unsaved, version) = (self.unsaved, self.map.version());
         self.checkpoint();
         if let Some(step) = self.undo.back_mut() {
             step.state.pages = inverses(&made);
         }
         let result = change(&mut self.map);
-        self.dirty = dirty || self.map.version() != version;
+        self.unsaved = if self.map.version() == version { unsaved } else { Unsaved::Edits };
         result
     }
 
@@ -313,11 +380,11 @@ impl Doc {
         if !apply(&mut self.map) {
             return;
         }
-        self.dirty = true;
+        self.unsaved = self.unsaved.max(Unsaved::Refresh);
         // Nodes the refresh creates in one map get ids no other map has.
         let mut bound = self.map.id_bound();
         let maps = self.undo.iter_mut().map(|c| {
-            c.dirty = true;
+            c.unsaved = c.unsaved.max(Unsaved::Refresh);
             &mut c.state.map
         });
         for map in maps.chain(self.redo.iter_mut().map(|r| &mut r.map)) {
@@ -341,7 +408,7 @@ impl Doc {
             Some(i) if i + 1 == self.undo.len() => {
                 if let Some(before) = self.undo.pop_back() {
                     self.restore(before.state);
-                    self.dirty = before.dirty;
+                    self.unsaved = before.unsaved;
                     self.edited_since_refresh = before.edited;
                 }
             }
@@ -401,10 +468,10 @@ impl Doc {
     /// selection it had; `made` is what was changed in pages for it.
     pub(super) fn redo_with(&mut self, made: Vec<PageEdit>) {
         if let Some(next) = self.redo.pop() {
-            let dirty = self.dirty;
+            let unsaved = self.unsaved;
             let state = Selected { pages: inverses(&made), ..self.restore(next) };
             self.serial += 1;
-            self.undo.push_back(Checkpoint { serial: self.serial, state, dirty, edited: true });
+            self.undo.push_back(Checkpoint { serial: self.serial, state, unsaved, edited: true });
             if self.undo.len() > UNDO_LIMIT {
                 self.undo.pop_front();
             }
@@ -819,12 +886,12 @@ mod tests {
         assert_eq!(doc.map.children(root), vec![a, c, b]);
         doc.undo();
         doc.select(vec![a]);
-        let dirty = doc.dirty;
+        let dirty = doc.dirty();
         let redo_len = doc.redo.len();
         doc.move_focus(true);
         doc.indent_focus();
         doc.outdent_focus();
-        assert_eq!(doc.dirty, dirty);
+        assert_eq!(doc.dirty(), dirty);
         assert!(doc.undo.is_empty());
         assert_eq!(doc.redo.len(), redo_len);
     }
@@ -892,7 +959,7 @@ mod tests {
             true
         });
         assert!(!doc.edited_since_refresh);
-        assert!(doc.dirty);
+        assert!(doc.dirty());
         doc.new_child();
         assert!(doc.edited_since_refresh);
     }
@@ -958,17 +1025,17 @@ mod tests {
         let mut doc = doc();
         let change = edit(PageChange::remove("a"));
         doc.change_with_pages(vec![change.clone()], |_| ());
-        assert!(!doc.dirty);
+        assert!(!doc.dirty());
         // It is a step all the same, and the search index is to be updated.
         assert!(doc.edited_since_refresh);
         assert_eq!(doc.undo_pages(), vec![change.inverse()]);
         doc.undo_with(vec![change.inverse()]);
-        assert!(!doc.dirty);
+        assert!(!doc.dirty());
         doc.redo_with(vec![change]);
-        assert!(!doc.dirty);
+        assert!(!doc.dirty());
         let root = doc.map.root();
         doc.change_with_pages(vec![], |map| map.add_child(root, "a"));
-        assert!(doc.dirty);
+        assert!(doc.dirty());
     }
 
     #[test]
@@ -1072,5 +1139,50 @@ mod tests {
         assert!(doc.map.exists(refreshed));
         assert!(!doc.map.exists(n));
         assert_ne!(doc.map.to_xml(), before_tab);
+    }
+
+    #[test]
+    fn only_edits_of_the_user_are_unsaved_edits() {
+        let mut doc = doc();
+        let root = doc.map.root();
+        doc.apply_refresh(|map| map.add_child(root, "refreshed") > 0);
+        assert!(doc.dirty() && !doc.has_unsaved_edits());
+        doc.change(|map| map.add_child(root, "edited"));
+        doc.apply_refresh(|map| map.add_child(root, "again") > 0);
+        assert!(doc.has_unsaved_edits());
+    }
+
+    #[test]
+    fn reloading_keeps_the_selection_and_the_folding_and_ends_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.mm");
+        let mut doc = doc();
+        let root = doc.map.root();
+        let (a, b) = (doc.map.add_child(root, "a"), doc.map.add_child(root, "b"));
+        doc.map.add_child(a, "a1");
+        doc.map.set_folded(a, true);
+        doc.save(&path).unwrap();
+        doc.unfold_to_navigate(a);
+        doc.select(vec![a, b]);
+        assert_eq!(doc.file_changed(), None);
+
+        let mut other = MindMap::load(&path).unwrap();
+        other.add_child(other.root(), "from outside");
+        other.save(&path).unwrap();
+        doc.change(|map| map.set_text(b, "edited"));
+        assert!(doc.file_changed().is_some());
+        doc.reload().unwrap();
+        assert_eq!(doc.map.child_texts(root), ["a", "b", "from outside"]);
+        assert_eq!(doc.selection(), &[a, b]);
+        assert!(!doc.map.is_folded(a) && !doc.dirty());
+        assert_eq!(doc.file_changed(), None);
+        doc.undo();
+        assert_eq!(doc.map.child_texts(root), ["a", "b", "from outside"]);
+
+        // Not a map: nothing changes.
+        std::fs::write(&path, "<map><node TEXT=\"r").unwrap();
+        assert!(doc.reload().is_err());
+        assert_eq!(doc.map.child_texts(root), ["a", "b", "from outside"]);
+        assert!(doc.file_changed().is_some());
     }
 }

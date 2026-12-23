@@ -1275,3 +1275,224 @@ fn add_claude_md_reports_a_missing_document_directory_and_works_in_the_tasks_vie
     send(&mut app, MapMsg::Command(Command::AddClaudeMd));
     assert!(matches!(app.dialogs.front(), Some(Dialog::Message(m)) if m == "document directory is missing."));
 }
+
+// --- The map's file changed by another application, and the recovery copy ---
+
+/// A saved map with the children `a` and `b`, open.
+fn app_with_file(dir: &std::path::Path) -> (App, std::path::PathBuf) {
+    let path = dir.join("Plan.mm");
+    let mut map = MindMap::new("root");
+    for text in ["a", "b"] {
+        map.add_child(map.root(), text);
+    }
+    map.save(&path).unwrap();
+    let mut app = App::new(remove_in_temp);
+    app.recovery = super::recovery::Recovery::new(Some(dir.into()));
+    let _ = app.open_path(path.clone());
+    app.relayout();
+    (app, path)
+}
+
+/// Another application adds a node to the map's file.
+fn add_from_outside(path: &std::path::Path, text: &str) {
+    let mut map = MindMap::load(path).unwrap();
+    map.add_child(map.root(), text);
+    map.save(path).unwrap();
+}
+
+fn add_node(app: &mut App, text: &str) {
+    app.doc.as_mut().unwrap().change(|map| map.add_child(map.root(), text));
+}
+
+fn file_texts(path: &std::path::Path) -> Vec<String> {
+    let map = MindMap::load(path).unwrap();
+    map.child_texts(map.root())
+}
+
+#[test]
+fn a_map_changed_from_outside_is_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_with_file(dir.path());
+    let b = map(&app).children(map(&app).root())[1];
+    app.doc.as_mut().unwrap().select(vec![b]);
+    add_from_outside(&path, "c");
+    // Not in the middle of something.
+    press(&mut app, Named::F2);
+    send(&mut app, MapMsg::Tick);
+    assert_eq!(root_texts(&app), ["a", "b"]);
+    send(&mut app, MapMsg::Escape);
+    send(&mut app, MapMsg::Focused);
+    assert_eq!(root_texts(&app), ["a", "b", "c"]);
+    let doc = app.doc.as_ref().unwrap();
+    assert_eq!(doc.selection(), &[b]);
+    assert!(!doc.dirty() && app.dialogs.is_empty());
+    let new = doc.map().children(doc.map().root())[2];
+    assert!(doc.layout().contains(new));
+    // Saving writes that version, not the one opened first.
+    add_node(&mut app, "mine");
+    send(&mut app, MapMsg::Command(Command::Save));
+    assert_eq!(file_texts(&path), ["a", "b", "c", "mine"]);
+    // Half a file is left for later.
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+    send(&mut app, MapMsg::Tick);
+    assert_eq!(root_texts(&app).len(), 4);
+    std::fs::write(&path, &whole).unwrap();
+    add_from_outside(&path, "d");
+    send(&mut app, MapMsg::Tick);
+    assert_eq!(root_texts(&app).len(), 5);
+}
+
+#[test]
+fn a_map_changed_on_both_sides_is_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_with_file(dir.path());
+    add_node(&mut app, "mine");
+    add_from_outside(&path, "theirs");
+    send(&mut app, MapMsg::Focused);
+    send(&mut app, MapMsg::Tick);
+    assert_eq!(app.dialogs.len(), 1);
+    // Enter chooses nothing; Keep Mine keeps the edit, and saving writes it.
+    send(&mut app, MapMsg::DialogOk);
+    assert_eq!(app.dialogs.len(), 1);
+    send(&mut app, MapMsg::DialogCancel);
+    send(&mut app, MapMsg::Tick);
+    assert!(app.dialogs.is_empty());
+    assert_eq!(root_texts(&app), ["a", "b", "mine"]);
+    // Changed once more: asked again.
+    add_from_outside(&path, "more");
+    send(&mut app, MapMsg::Tick);
+    assert!(matches!(app.dialogs.front(), Some(Dialog::MapChanged(..))));
+    send(&mut app, MapMsg::DialogDiscard);
+    assert_eq!(root_texts(&app), ["a", "b", "theirs", "more"]);
+    assert!(!app.doc.as_ref().unwrap().dirty() && app.dialogs.is_empty());
+}
+
+#[test]
+fn saving_asks_before_it_overwrites_a_changed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_with_file(dir.path());
+    add_node(&mut app, "mine");
+    add_from_outside(&path, "theirs");
+    send(&mut app, MapMsg::Command(Command::Save));
+    send(&mut app, MapMsg::DialogCancel);
+    assert_eq!(file_texts(&path), ["a", "b", "theirs"]);
+    assert!(app.doc.as_ref().unwrap().dirty());
+    // Closing: Reload calls it off.
+    send(&mut app, MapMsg::CloseRequested);
+    send(&mut app, MapMsg::DialogSave);
+    assert!(matches!(app.dialogs.front(), Some(Dialog::MapChanged(..))));
+    send(&mut app, MapMsg::DialogDiscard);
+    assert!(!app.exiting && root_texts(&app) == ["a", "b", "theirs"]);
+    // Overwriting goes on with it.
+    add_node(&mut app, "mine");
+    add_from_outside(&path, "more");
+    send(&mut app, MapMsg::CloseRequested);
+    send(&mut app, MapMsg::DialogSave);
+    send(&mut app, MapMsg::DialogSave);
+    assert!(app.exiting);
+    assert_eq!(file_texts(&path), ["a", "b", "theirs", "mine"]);
+}
+
+/// The application is gone without saving (its locks with it), and the map
+/// is opened again.
+fn crash_and_open(app: App, path: &std::path::Path, dir: &std::path::Path) -> App {
+    drop(app);
+    let mut app = App::new(remove_in_temp);
+    app.recovery = super::recovery::Recovery::new(Some(dir.into()));
+    let _ = app.open_path(path.into());
+    app
+}
+
+#[test]
+fn edits_lost_in_a_crash_are_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_with_file(dir.path());
+    add_node(&mut app, "mine");
+    send(&mut app, MapMsg::Tick);
+    let mut app = crash_and_open(app, &path, dir.path());
+    assert_eq!(root_texts(&app), ["a", "b"]);
+    // Neither Esc nor Enter answers, and leaving it open asks again.
+    send(&mut app, MapMsg::DialogCancel);
+    send(&mut app, MapMsg::DialogOk);
+    send(&mut app, MapMsg::Tick);
+    let _ = app.exit();
+    let mut app = crash_and_open(app, &path, dir.path());
+    assert!(
+        matches!(app.dialogs.front(), Some(Dialog::Restore { text, .. }) if !text.contains("changed the map file"))
+    );
+    send(&mut app, MapMsg::DialogSave);
+    assert_eq!(root_texts(&app), ["a", "b", "mine"]);
+    assert!(app.doc.as_ref().unwrap().has_unsaved_edits());
+    assert_eq!(file_texts(&path), ["a", "b"]);
+    // Still protected, until it is saved to the map's own file.
+    let mut app = crash_and_open(app, &path, dir.path());
+    send(&mut app, MapMsg::DialogSave);
+    send(&mut app, MapMsg::Command(Command::Save));
+    assert_eq!(file_texts(&path), ["a", "b", "mine"]);
+    assert!(crash_and_open(app, &path, dir.path()).dialogs.is_empty());
+}
+
+#[test]
+fn restored_edits_do_not_overwrite_a_changed_file_unasked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_with_file(dir.path());
+    add_node(&mut app, "mine");
+    add_from_outside(&path, "theirs");
+    // The copy is newer than the file, but made while the question was open.
+    send(&mut app, MapMsg::Tick);
+    let mut app = crash_and_open(app, &path, dir.path());
+    send(&mut app, MapMsg::DialogSave);
+    assert!(app.dialogs.is_empty());
+    send(&mut app, MapMsg::Command(Command::Save));
+    assert!(matches!(app.dialogs.front(), Some(Dialog::MapChanged(..))));
+    assert_eq!(file_texts(&path), ["a", "b", "theirs"]);
+}
+
+#[test]
+fn discarded_edits_are_not_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_with_file(dir.path());
+    add_node(&mut app, "mine");
+    send(&mut app, MapMsg::Tick);
+    // Closed with Don't Save.
+    send(&mut app, MapMsg::CloseRequested);
+    send(&mut app, MapMsg::DialogDiscard);
+    assert!(app.exiting);
+    let mut app = crash_and_open(app, &path, dir.path());
+    assert!(app.dialogs.is_empty());
+    // Lost, while the file was changed later: the question says so.
+    add_node(&mut app, "mine");
+    send(&mut app, MapMsg::Tick);
+    add_from_outside(&path, "theirs");
+    let mut app = crash_and_open(app, &path, dir.path());
+    assert!(matches!(app.dialogs.front(), Some(Dialog::Restore { text, .. }) if text.contains("changed the map file")));
+    send(&mut app, MapMsg::DialogDiscard);
+    assert_eq!(root_texts(&app), ["a", "b", "theirs"]);
+    assert!(crash_and_open(app, &path, dir.path()).dialogs.is_empty());
+}
+
+#[test]
+fn a_new_map_lost_in_a_crash_is_offered_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_with_file(dir.path());
+    send(&mut app, MapMsg::Command(Command::New));
+    add_node(&mut app, "mine");
+    send(&mut app, MapMsg::Tick);
+    drop(app);
+    for restore in [true, false] {
+        let mut app = App::new(remove_in_temp);
+        app.recovery = super::recovery::Recovery::new(Some(dir.path().into()));
+        assert!(app.offer_untitled(Some(path.clone())));
+        if restore {
+            send(&mut app, MapMsg::DialogSave);
+            assert!(root_texts(&app).contains(&"mine".to_string()));
+            assert!(map(&app).path().is_none() && app.doc.as_ref().unwrap().has_unsaved_edits());
+        } else {
+            // The last opened map comes after it.
+            send(&mut app, MapMsg::DialogDiscard);
+            assert_eq!(map(&app).path(), Some(path.as_path()));
+            assert!(!app.offer_untitled(None));
+        }
+    }
+}

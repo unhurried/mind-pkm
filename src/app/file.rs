@@ -1,6 +1,7 @@
-//! The document lifecycle: new, open, save, and the unsaved changes guard.
+//! The document lifecycle: new, open, save, following the file when another
+//! application changes it, and the unsaved changes guard.
 
-use super::dialog::Dialog;
+use super::dialog::{Dialog, MapChanged};
 use super::doc::Doc;
 use super::editor::is_markdown;
 use super::search_panel::SearchPanel;
@@ -33,11 +34,17 @@ pub enum AfterUnsaved {
 
 impl App {
     pub(super) fn open_path(&mut self, path: PathBuf) -> Task<Message> {
-        match MindMap::load(&path) {
-            Ok(map) => {
+        match MindMap::load_version(&path) {
+            Ok((map, file)) => {
                 settings::set_last_file(&path);
                 let view = settings::map_view(&path);
-                self.set_doc(map, view)
+                self.recovery.remove();
+                let shown = self.set_doc(map, view);
+                if let Some(doc) = &mut self.doc {
+                    doc.set_file_version(Some(file));
+                }
+                self.hold_recovery();
+                shown
             }
             Err(e) => {
                 self.message(format!("failed to open the map: {e}"));
@@ -101,6 +108,7 @@ impl App {
     /// they were.
     pub(super) fn exit(&mut self) -> Task<Message> {
         self.exiting = true;
+        self.recovery.remove();
         if !self.editors_only {
             self.remember_view();
             settings::set_window(&self.window);
@@ -110,20 +118,79 @@ impl App {
 
     /// Saves to the map's file (or asks for one first), then goes on with `then`.
     pub(super) fn save(&mut self, then: Option<AfterUnsaved>) -> Task<Message> {
-        let Some(doc) = &self.doc else { return Task::none() };
-        match doc.map().path().map(Path::to_path_buf) {
-            Some(path) => self.save_to(&path, then),
-            None => self.choose_file(FileAction::SaveAs(then)),
+        let Some(doc) = &mut self.doc else { return Task::none() };
+        let Some(path) = doc.map().path().map(Path::to_path_buf) else {
+            return self.choose_file(FileAction::SaveAs(then));
+        };
+        if let Some(seen) = doc.file_changed() {
+            // Nothing of the user's to save: the file's version is the newer one.
+            if !doc.has_unsaved_edits()
+                && let Ok(reloaded) = self.reload_map()
+            {
+                return Task::batch([reloaded, then.map_or_else(Task::none, |after| self.after_unsaved(after))]);
+            }
+            self.dialogs.push_back(Dialog::MapChanged(seen, MapChanged::Saving(then)));
+            return Task::none();
         }
+        self.save_to(&path, then)
+    }
+
+    /// Looks whether another application changed the map's file: reads it
+    /// again, or asks when there are unsaved edits. Something the user is in
+    /// the middle of comes first; the next look does it then. None when
+    /// nothing was read.
+    pub(super) fn check_map_file(&mut self) -> Option<Task<Message>> {
+        if !self.dialogs.is_empty() || self.node_edit.is_some() || self.drag.is_some() || self.tasks.drag_armed() {
+            return None;
+        }
+        let doc = self.doc.as_mut()?;
+        let seen = doc.file_changed()?;
+        if doc.has_unsaved_edits() {
+            self.dialogs.push_back(Dialog::MapChanged(seen, MapChanged::Noticed));
+            return None;
+        }
+        // The messages this comes with lay nothing out themselves.
+        let anchor = self.focus_anchor(false);
+        match self.reload_map() {
+            Ok(read) => {
+                self.relayout();
+                let shown = if self.tasks.shown { self.tasks_updated() } else { self.keep_in_place(anchor) };
+                Some(Task::batch([read, shown]))
+            }
+            Err(e) => {
+                self.status.set(format!("the map file was changed, but can't be read: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Reads the map's file again, losing unsaved changes, and the pages for
+    /// the Next Steps refresh. The layout is the
+    /// caller's to recompute.
+    pub(super) fn reload_map(&mut self) -> Result<Task<Message>, String> {
+        let Some(doc) = &mut self.doc else { return Ok(Task::none()) };
+        doc.reload()?;
+        let name = doc.map().path().map(file_name).unwrap_or_default();
+        self.recovery.remove();
+        self.status.set(format!("reloaded {name}, changed by another application"));
+        // What the last refresh took from the pages is gone with the old map.
+        Ok(self.read_pages())
     }
 
     /// Saves the map to `path`, then goes on with `then`; a failure is shown
     /// to the user instead.
     fn save_to(&mut self, path: &Path, then: Option<AfterUnsaved>) -> Task<Message> {
         let Some(doc) = &mut self.doc else { return Task::none() };
+        let moved = doc.map().path() != Some(path);
         if let Err(e) = doc.save(path) {
             self.message(format!("failed to save the map: {e}"));
             return Task::none();
+        }
+        self.recovery.remove();
+        if moved {
+            // A copy left of the file just written over is of no use any more.
+            self.recovery.hold(Some(path));
+            self.recovery.discard();
         }
         settings::set_last_file(path);
         self.remember_view();
@@ -186,7 +253,12 @@ impl App {
 
     pub(super) fn after_unsaved(&mut self, after: AfterUnsaved) -> Task<Message> {
         match after {
-            AfterUnsaved::New => self.set_doc(pkm::new_map(NEW_MAP_ROOT_TEXT, NEW_MAP_DOC_DIR), None),
+            AfterUnsaved::New => {
+                self.recovery.remove();
+                let shown = self.set_doc(pkm::new_map(NEW_MAP_ROOT_TEXT, NEW_MAP_DOC_DIR), None);
+                self.hold_recovery();
+                shown
+            }
             AfterUnsaved::Open => self.choose_file(FileAction::Open),
             AfterUnsaved::Exit => self.exit_checking_pages(),
         }
