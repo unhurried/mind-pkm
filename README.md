@@ -114,7 +114,7 @@ The PKM menu holds the commands of the former add-on, with the same function key
 - **Update Next Steps and Search Index**: syncs the list items under each page's `### Next Steps` heading into the page node's first children (children that link a file or another node, such as the node of a page below it, are kept after them), drops the ToDo items whose task is gone from their page, fills ToDo > Due Today / Past Due, and updates the search index. This also runs automatically every few minutes while the map is being changed.
 - **Add Assets**: creates the page's `.assets` directory and links it from the top of the page (an open editor of the page is saved first and shows the link afterwards).
 - **Find Unlinked**: lists the pages, directories and orphaned `.assets` directories of the document directory that no node links, under `root > unlinked`.
-- **Add / Update CLAUDE.md**: writes Mind PKM's standard `CLAUDE.md` into the document directory, for AI agents such as Claude Code: the layout of the directory, the page format, how the map links pages, directories and tasks, and the rules for editing without breaking them. Without a `CLAUDE.md` it is written at once; a different one is replaced after a question (changes made to it are lost, so keep your own rules in `.claude/CLAUDE.md` or `CLAUDE.local.md`). It works in the Tasks view too.
+- **Add / Update CLAUDE.md**: writes Mind PKM's standard files for AI agents such as Claude Code into the document directory: `CLAUDE.md` (the layout of the directory, the page format, how the map links pages, directories and tasks, and the rules for editing without breaking them) and the skill `mind-pkm` (see [AI Agents](#ai-agents)). Missing files are written at once; different ones are replaced after a question (changes made to them are lost, so keep your own rules in `.claude/CLAUDE.md` or `CLAUDE.local.md`). It works in the Tasks view too.
 - **Open Externally**: opens the selected pages (and directories) with the application Windows associates with them, whatever editor Open uses.
 - **Use Built-in Editor**: checked by default; unchecked, Open, New Page, search results and link markers open pages with the default application (as versions before 0.12 did). The choice is remembered.
 
@@ -289,22 +289,21 @@ Press `F6` (or `Ctrl+F`) to open the search panel under the map: type keywords a
 
 These checks inspect paths again before use. They do not provide a filesystem sandbox against another process concurrently replacing directories between a check and an operation.
 
-## Command Line
+## AI Agents
 
-For AI agents and scripts, some commands run without a window and print JSON:
+PKM → Add / Update CLAUDE.md prepares the document directory for AI agents such as Claude Code. Next to the `CLAUDE.md` it writes the skill `mind-pkm` to `.claude/skills/mind-pkm/`: a `SKILL.md` and a Python script (3.9 or later, no packages), which agents run themselves and which works on any machine the directory is copied to:
 
 ```
-mind-pkm search KEYWORD... [--scope pages|attachments|all] [--sort modified|relevance] [--limit N]
-mind-pkm tasks [--done]
-mind-pkm add-todo TEXT [--page NAME]
-mind-pkm help
+python3 .claude/skills/mind-pkm/scripts/mind_pkm.py search KEYWORD... [--scope pages|attachments|all] [--limit N]
+python3 .claude/skills/mind-pkm/scripts/mind_pkm.py tasks [--done]
+python3 .claude/skills/mind-pkm/scripts/mind_pkm.py add-todo TEXT [--page NAME]
 ```
 
-- **search** finds what the search panel finds, after updating the index: `path`, `file`, `modified` and `snippet` of each file (20 by default). The first search of a document directory builds the index, which can take minutes.
-- **tasks** lists the sections of the [Tasks view](#tasks-view) with each task's `text`, `due`, `page`, and `status` and `parent` for a task page. It reads the pages as they are and writes nothing.
+- **search** lists the files holding every keyword in their text or name, with the matching lines. Unlike the application's search it finds keywords only as they are written, and PDF files only by name.
+- **tasks** lists the sections of the [Tasks view](#tasks-view), with the pages as they are. It writes nothing.
 - **add-todo** adds a task at the top of `root > ToDo` in the map file; with `--page` also at the top of that page's Next Steps, unless it is there. An open Mind PKM shows it within seconds.
 
-`--map FILE` names the map; without it, it is the one last opened in Mind PKM. `--dir DIR` names the document directory in place of the map's `docDirPath`, for a copy on another machine. Errors go to standard error, with exit code 1, or 2 for wrong arguments. `mind-pkm.exe` is a window application: PowerShell and the command prompt wait for it only when its output is piped or captured, such as `mind-pkm.exe tasks | Out-String`.
+The script works on the directory it is in, and on the map in or next to it that names it (`--map FILE` names another one). It prints JSON. The commands `search`, `tasks` and `add-todo` of `mind-pkm.exe` 0.51 are gone.
 
 ## Development
 
@@ -366,12 +365,12 @@ See the [editing and compatibility guide](docs/editing-and-compatibility.md) for
 - `src/search/` - the full-text index (tantivy + lindera), text extraction from PDF/Office files
 - `src/markdown/` - Markdown for the page editor without UI: blocks and inline content (pulldown-cmark), the editing rules, tables, find, word counts, HTML and PDF export
 - `src/app/` - the iced UI: state and messages (`mod.rs`), the open map and its undo history (`doc.rs`), commands (`command.rs`), keyboard (`keys.rs`), dialogs (`dialog.rs`), editing a node's text in the node (`node_edit.rs`), file handling (`file.rs`), the recovery copy of an unsaved map (`recovery.rs`), scrolling (`viewport.rs`), drag and drop of nodes (`drag.rs`), rendering (`view.rs`), map layout (`layout.rs`), the Tasks view (`tasks/`), the search panel (`search_panel.rs`), the page editor's windows (`editor/`), timings (`profile.rs`) and the benchmark (`perf.rs`)
-- `src/cli.rs` - the commands without a window (`search`, `tasks`, `add-todo`)
-- `src/lib.rs` - the library holding all of the above (`src/main.rs` only starts the application or a command); `tests/` - property tests against it, and the commands run as an agent runs them
+- `assets/agent-skill/` - the skill for AI agents with its Python script
+- `src/lib.rs` - the library holding all of the above (`src/main.rs` only starts the application); `tests/` - property tests against it, and the script of the agent skill compared with it
 
 ### Specifications
 
-The application's behavior is specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec) in `openspec/specs/` - one `spec.md` per capability (`mindmap-file`, `mindmap-editing`, `application-shell`, `document-management`, `task-management`, `task-view`, `map-filter`, `document-search`, `page-editor`, `image-view`, `markdown-rendering`, `table-editing`, `image-insertion`, `page-export`, `command-line`), as requirements with scenarios. Behavior changes go through an OpenSpec change (`openspec/changes/`; in Claude Code: `/opsx:propose`, `/opsx:apply`, `/opsx:archive`).
+The application's behavior is specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec) in `openspec/specs/` - one `spec.md` per capability (`mindmap-file`, `mindmap-editing`, `application-shell`, `document-management`, `task-management`, `task-view`, `map-filter`, `document-search`, `page-editor`, `image-view`, `markdown-rendering`, `table-editing`, `image-insertion`, `page-export`, `agent-skill`), as requirements with scenarios. Behavior changes go through an OpenSpec change (`openspec/changes/`; in Claude Code: `/opsx:propose`, `/opsx:apply`, `/opsx:archive`).
 
 ```bash
 mise install                          # Node.js, the OpenSpec CLI and Rust (mise.toml)

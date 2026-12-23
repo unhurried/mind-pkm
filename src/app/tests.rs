@@ -1235,16 +1235,25 @@ fn add_claude_md_writes_at_once_asks_before_replacing_and_keeps_on_no() {
     send(&mut app, MapMsg::Command(Command::AddClaudeMd));
     assert!(app.dialogs.is_empty());
     assert_eq!(std::fs::read(&file).unwrap(), standard);
-    assert_eq!(app.status.text(), "added CLAUDE.md");
+    assert_eq!(app.status.text(), "added CLAUDE.md and the mind-pkm skill");
+    let skill = f.doc_dir.join(".claude/skills/mind-pkm/SKILL.md");
+    assert!(skill.exists());
 
     // Up to date: nothing to ask.
     app.status.clear();
     send(&mut app, MapMsg::Command(Command::AddClaudeMd));
     assert!(app.dialogs.is_empty());
-    assert_eq!(app.status.text(), "CLAUDE.md is up to date");
+    assert_eq!(app.status.text(), "CLAUDE.md and the mind-pkm skill are up to date");
+
+    // Only something missing (a CLAUDE.md of an earlier version alone): no question either.
+    std::fs::remove_file(&skill).unwrap();
+    send(&mut app, MapMsg::Command(Command::AddClaudeMd));
+    assert!(app.dialogs.is_empty() && skill.exists());
+    assert_eq!(app.status.text(), "added the mind-pkm skill");
 
     // Another text: asked; No keeps it.
     std::fs::write(&file, "my rules").unwrap();
+    std::fs::remove_file(&skill).unwrap();
     send(&mut app, MapMsg::Command(Command::AddClaudeMd));
     assert!(
         matches!(app.dialogs.front(), Some(Dialog::Confirm { text, .. }) if text.contains("Changes made to it will be lost"))
@@ -1252,12 +1261,25 @@ fn add_claude_md_writes_at_once_asks_before_replacing_and_keeps_on_no() {
     send(&mut app, MapMsg::DialogCancel);
     assert!(app.dialogs.is_empty());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "my rules");
+    assert!(!skill.exists());
 
     // Yes replaces it.
     send(&mut app, MapMsg::Command(Command::AddClaudeMd));
     send(&mut app, MapMsg::DialogOk);
     assert_eq!(std::fs::read(&file).unwrap(), standard);
-    assert_eq!(app.status.text(), "updated CLAUDE.md");
+    assert_eq!(app.status.text(), "updated CLAUDE.md and the mind-pkm skill");
+    assert!(skill.exists());
+
+    // The question names what is replaced.
+    for (changed, asked) in [
+        (vec![&skill], "In the document directory, the mind-pkm skill already exists."),
+        (vec![&file, &skill], "In the document directory, CLAUDE.md and the mind-pkm skill already exist."),
+    ] {
+        changed.iter().for_each(|f| std::fs::write(f, "mine").unwrap());
+        send(&mut app, MapMsg::Command(Command::AddClaudeMd));
+        assert!(matches!(app.dialogs.front(), Some(Dialog::Confirm { text, .. }) if text.starts_with(asked)));
+        send(&mut app, MapMsg::DialogOk);
+    }
 }
 
 #[test]

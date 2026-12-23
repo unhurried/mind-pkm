@@ -15,8 +15,13 @@ pub const TASK_TEMPLATE: &str = include_str!("../../assets/task-template.md");
 /// The standard `CLAUDE.md` for a document directory, written by Add / Update
 /// CLAUDE.md: UTF-8, LF, no byte-order mark.
 pub const AGENT_INSTRUCTIONS: &str = include_str!("../../assets/agent-instructions.md");
-/// Its file name, directly in the document directory.
-pub const AGENT_INSTRUCTIONS_FILE: &str = "CLAUDE.md";
+/// What Add / Update CLAUDE.md writes for AI agents, by the path in the
+/// document directory: the `CLAUDE.md`, and the skill with its script.
+pub const AGENT_FILES: [(&str, &str); 3] = [
+    ("CLAUDE.md", AGENT_INSTRUCTIONS),
+    (".claude/skills/mind-pkm/SKILL.md", include_str!("../../assets/agent-skill/SKILL.md")),
+    (".claude/skills/mind-pkm/scripts/mind_pkm.py", include_str!("../../assets/agent-skill/scripts/mind_pkm.py")),
+];
 
 const UNLINKED_NODE_NAME: &str = "unlinked";
 
@@ -479,8 +484,8 @@ pub fn find_unlinked(map: &mut MindMap) -> Result<NodeId, String> {
     entries.sort();
     let (mut pages, mut dirs, mut assets) = (Vec::new(), Vec::new(), Vec::new());
     for entry in entries {
-        // The search index is maintenance data, not a document - never report it.
-        if entry.file_name().is_some_and(|n| n == INDEX_DIR_NAME) {
+        // The search index, the skill for AI agents, .git: no documents.
+        if entry.is_dir() && paths::file_name(&entry).starts_with('.') {
             continue;
         }
         if entry.is_file() {
@@ -509,46 +514,51 @@ pub fn find_unlinked(map: &mut MindMap) -> Result<NodeId, String> {
 
 // --- Add / Update CLAUDE.md ---
 
-/// What the document directory holds under the name `CLAUDE.md`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClaudeMd {
-    Missing,
-    /// Holds exactly the standard text.
-    UpToDate,
-    /// Something else (a link is not read: it may lead out of the directory).
-    Differs,
+/// How the standard files for AI agents in a document directory differ from
+/// those of this version, by their paths in `AGENT_FILES`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AgentFiles {
+    pub missing: Vec<&'static str>,
+    /// Something else is there (a link is not read: it may lead out of the directory).
+    pub differing: Vec<&'static str>,
 }
 
-/// Looks at `<doc_dir>/CLAUDE.md` without changing anything.
-pub fn claude_md_check(doc_dir: &Path) -> Result<ClaudeMd, String> {
-    let file = doc_dir.join(AGENT_INSTRUCTIONS_FILE);
-    let metadata = match std::fs::symlink_metadata(&file) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ClaudeMd::Missing),
-        Err(e) => return Err(format!("could not read {AGENT_INSTRUCTIONS_FILE}: {e}")),
-    };
-    if metadata.is_dir() {
-        return Err(format!("{AGENT_INSTRUCTIONS_FILE} is a directory."));
+/// Looks at the standard files in `doc_dir` without changing anything.
+pub fn agent_files_check(doc_dir: &Path) -> Result<AgentFiles, String> {
+    let mut found = AgentFiles::default();
+    for (name, text) in AGENT_FILES {
+        let failed = |e: std::io::Error| format!("could not read {name}: {e}");
+        let file = doc_dir.join(name);
+        // Below CLAUDE.md's level: no directory on the way may be a link.
+        let parent = file.parent().filter(|p| *p != doc_dir);
+        parent.map_or(Ok(PathBuf::new()), |p| paths::resolve_inside(p, doc_dir)).map_err(failed)?;
+        match std::fs::symlink_metadata(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => found.missing.push(name),
+            Err(e) => return Err(failed(e)),
+            Ok(m) if m.is_dir() => return Err(format!("{name} is a directory.")),
+            Ok(m) if m.is_file() && std::fs::read(&file).map_err(failed)? == text.as_bytes() => {}
+            Ok(_) => found.differing.push(name),
+        }
     }
-    if !metadata.is_file() {
-        return Ok(ClaudeMd::Differs);
-    }
-    let current = std::fs::read(&file).map_err(|e| format!("could not read {AGENT_INSTRUCTIONS_FILE}: {e}"))?;
-    Ok(if current == AGENT_INSTRUCTIONS.as_bytes() { ClaudeMd::UpToDate } else { ClaudeMd::Differs })
+    Ok(found)
 }
 
-/// Writes the standard text to `<doc_dir>/CLAUDE.md`, replacing what is there.
-/// It goes through a file of the same directory that is then renamed, so a
-/// failure keeps the old file and a link of that name is replaced, never followed.
-pub fn claude_md_write(doc_dir: &Path) -> Result<(), String> {
-    // A directory of that name is an error, whoever asks.
-    claude_md_check(doc_dir)?;
-    let file = doc_dir.join(AGENT_INSTRUCTIONS_FILE);
-    let temporary = doc_dir.join(format!(".{AGENT_INSTRUCTIONS_FILE}.tmp"));
-    let result = std::fs::write(&temporary, AGENT_INSTRUCTIONS).and_then(|()| std::fs::rename(&temporary, &file));
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(format!("could not write {AGENT_INSTRUCTIONS_FILE}: {e}"));
+/// Writes the standard files to `doc_dir`, replacing what is there. Each goes
+/// through a file of the same directory that is then renamed, so a failure
+/// keeps the old file and a link of that name is replaced, never followed.
+pub fn agent_files_write(doc_dir: &Path) -> Result<(), String> {
+    // Nothing is written when one of the places can't be, whoever asks.
+    let AgentFiles { missing, differing } = agent_files_check(doc_dir)?;
+    for (name, text) in AGENT_FILES.iter().filter(|(n, _)| missing.contains(n) || differing.contains(n)) {
+        let file = doc_dir.join(name);
+        let temporary = file.with_file_name(format!(".{}.tmp", paths::file_name(&file)));
+        let made = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+        let result =
+            made.and_then(|()| std::fs::write(&temporary, text)).and_then(|()| std::fs::rename(&temporary, &file));
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(format!("could not write {name}: {e}"));
+        }
     }
     Ok(())
 }
@@ -1013,7 +1023,8 @@ mod tests {
         std::fs::create_dir_all(f.doc_dir.join("Dir")).unwrap();
         std::fs::create_dir_all(f.doc_dir.join("Gone.assets")).unwrap();
         std::fs::create_dir_all(f.doc_dir.join("Linked.assets")).unwrap();
-        std::fs::create_dir_all(f.doc_dir.join(INDEX_DIR_NAME)).unwrap();
+        std::fs::create_dir_all(f.doc_dir.join(super::super::INDEX_DIR_NAME)).unwrap();
+        std::fs::create_dir_all(f.doc_dir.join(".claude/skills")).unwrap();
         let unlinked = find_unlinked(&mut f.map).unwrap();
         let cats = f.map.children(unlinked);
         assert_eq!(f.texts(cats[0]), vec!["Lonely"]);
@@ -1054,47 +1065,90 @@ mod tests {
         }
     }
 
+    /// The skill is made for any machine too, and its script finds the document
+    /// directory by the place it is written to.
     #[test]
-    fn claude_md_is_added_replaced_and_found_up_to_date() {
-        let f = Fixture::new();
-        let file = f.doc_dir.join("CLAUDE.md");
-        assert_eq!(claude_md_check(&f.doc_dir).unwrap(), ClaudeMd::Missing);
-        claude_md_write(&f.doc_dir).unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), AGENT_INSTRUCTIONS.as_bytes());
-        assert_eq!(claude_md_check(&f.doc_dir).unwrap(), ClaudeMd::UpToDate);
-        std::fs::write(&file, "my own rules\r\n").unwrap();
-        assert_eq!(claude_md_check(&f.doc_dir).unwrap(), ClaudeMd::Differs);
-        claude_md_write(&f.doc_dir).unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), AGENT_INSTRUCTIONS.as_bytes());
-        // Nothing is left beside it.
-        let names: Vec<_> = std::fs::read_dir(&f.doc_dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, ["CLAUDE.md"]);
+    fn the_agent_skill_is_plain_general_text() {
+        for (name, text) in AGENT_FILES {
+            assert!(!text.starts_with('\u{feff}') && !text.contains('\r') && text.ends_with('\n'), "{name}");
+            for needle in ["/home/", "/mnt/", "C:\\", "C:/", "%APPDATA%"] {
+                assert!(!text.contains(needle), "{name}: {needle}");
+            }
+        }
+        let [(_, claude_md), (_, skill), (script, _)] = AGENT_FILES;
+        assert!(skill.starts_with("---\nname: mind-pkm\ndescription: "));
+        assert!(skill.contains(script) && claude_md.contains(script));
+    }
+
+    fn assert_standard(doc_dir: &Path) {
+        for (name, text) in AGENT_FILES {
+            assert_eq!(std::fs::read_to_string(doc_dir.join(name)).unwrap(), text, "{name}");
+        }
+        assert_eq!(agent_files_check(doc_dir).unwrap(), AgentFiles::default());
     }
 
     #[test]
-    fn claude_md_as_a_directory_is_an_error_and_kept() {
+    fn agent_files_are_added_replaced_and_found_up_to_date() {
         let f = Fixture::new();
-        let dir = f.doc_dir.join("CLAUDE.md");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("keep.txt"), "x").unwrap();
-        let error = "CLAUDE.md is a directory.";
-        assert_eq!(claude_md_check(&f.doc_dir).unwrap_err(), error);
-        assert_eq!(claude_md_write(&f.doc_dir).unwrap_err(), error);
-        assert!(dir.join("keep.txt").exists());
+        let names = AGENT_FILES.map(|(name, _)| name);
+        let none = AgentFiles { missing: names.to_vec(), differing: Vec::new() };
+        assert_eq!(agent_files_check(&f.doc_dir).unwrap(), none);
+        agent_files_write(&f.doc_dir).unwrap();
+        assert_standard(&f.doc_dir);
+        // Other files of the agents stay.
+        let own = f.doc_dir.join(".claude/CLAUDE.md");
+        std::fs::write(&own, "my own rules\r\n").unwrap();
+        std::fs::write(f.doc_dir.join(names[0]), "changed").unwrap();
+        std::fs::remove_file(f.doc_dir.join(names[1])).unwrap();
+        let mixed = AgentFiles { missing: vec![names[1]], differing: vec![names[0]] };
+        assert_eq!(agent_files_check(&f.doc_dir).unwrap(), mixed);
+        agent_files_write(&f.doc_dir).unwrap();
+        assert_standard(&f.doc_dir);
+        assert_eq!(std::fs::read_to_string(own).unwrap(), "my own rules\r\n");
+        // Nothing is left beside them.
+        let scripts = f.doc_dir.join(names[2]);
+        assert_eq!(std::fs::read_dir(scripts.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&f.doc_dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_directory_in_place_of_an_agent_file_is_an_error_and_nothing_is_written() {
+        for (name, _) in AGENT_FILES {
+            let f = Fixture::new();
+            let dir = f.doc_dir.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("keep.txt"), "x").unwrap();
+            let error = format!("{name} is a directory.");
+            assert_eq!(agent_files_check(&f.doc_dir).unwrap_err(), error);
+            assert_eq!(agent_files_write(&f.doc_dir).unwrap_err(), error);
+            assert!(dir.join("keep.txt").exists());
+            assert_eq!(std::fs::read_dir(&f.doc_dir).unwrap().count(), 1);
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn claude_md_link_is_replaced_not_followed() {
+    fn links_in_place_of_agent_files_are_replaced_not_followed() {
         let f = Fixture::new();
         let outside = f.dir.path().join("outside.md");
         std::fs::write(&outside, "outside").unwrap();
-        let file = f.doc_dir.join("CLAUDE.md");
-        std::os::unix::fs::symlink(&outside, &file).unwrap();
-        assert_eq!(claude_md_check(&f.doc_dir).unwrap(), ClaudeMd::Differs);
-        claude_md_write(&f.doc_dir).unwrap();
-        assert!(!std::fs::symlink_metadata(&file).unwrap().is_symlink());
-        assert_eq!(std::fs::read(&file).unwrap(), AGENT_INSTRUCTIONS.as_bytes());
+        agent_files_write(&f.doc_dir).unwrap();
+        for (name, _) in AGENT_FILES {
+            let file = f.doc_dir.join(name);
+            std::fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(&outside, &file).unwrap();
+        }
+        assert_eq!(agent_files_check(&f.doc_dir).unwrap().differing.len(), AGENT_FILES.len());
+        agent_files_write(&f.doc_dir).unwrap();
+        assert_standard(&f.doc_dir);
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside");
+
+        // A linked directory on the way leads out: nothing is written at all.
+        let f = Fixture::new();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), f.doc_dir.join(".claude")).unwrap();
+        assert!(agent_files_write(&f.doc_dir).unwrap_err().contains("contains a link"));
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+        assert!(!f.doc_dir.join("CLAUDE.md").exists());
     }
 }

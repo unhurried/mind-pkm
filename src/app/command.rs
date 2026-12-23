@@ -8,9 +8,7 @@ use super::{App, MapMsg, Message, blocking, viewport};
 use crate::markdown::page::strip_bom;
 use crate::mindmap::{MindMap, NodeId, Subtree};
 use crate::paths;
-use crate::pkm::commands::{
-    self, AGENT_INSTRUCTIONS_FILE as CLAUDE_MD, ClaudeMd, DEFAULT_TEMPLATE, EditKind, TASK_TEMPLATE,
-};
+use crate::pkm::commands::{self, AgentFiles, DEFAULT_TEMPLATE, EditKind, TASK_TEMPLATE};
 use crate::pkm::filter::FILTER_HELP_MESSAGE;
 use crate::pkm::{self, next_steps, taskpage};
 use chrono::Local;
@@ -477,27 +475,34 @@ impl App {
         if report { self.report(result) } else { result.ok() }
     }
 
-    /// Add / Update CLAUDE.md: writes the standard text at once when there is
-    /// no file, asks before replacing a different one.
+    /// Add / Update CLAUDE.md: writes the standard files for AI agents at
+    /// once when none is replaced by it, asks first when one is.
     fn add_claude_md(&mut self) {
         let Some(doc_dir) = self.doc_dir(true) else { return };
-        match self.report(commands::claude_md_check(&doc_dir)) {
-            Some(ClaudeMd::Missing) => self.write_claude_md(&doc_dir, "added"),
-            Some(ClaudeMd::UpToDate) => self.status.set(format!("{CLAUDE_MD} is up to date")),
-            Some(ClaudeMd::Differs) => self.ask(
+        let Some(AgentFiles { missing, differing }) = self.report(commands::agent_files_check(&doc_dir)) else {
+            return;
+        };
+        if differing.is_empty() && missing.is_empty() {
+            self.status.set("CLAUDE.md and the mind-pkm skill are up to date");
+        } else if differing.is_empty() {
+            self.write_agent_files(&doc_dir, &format!("added {}", agent_files_text(&missing)));
+        } else {
+            let these = agent_files_text(&differing);
+            let (exist, them, ones) =
+                if these.contains(" and ") { ("exist", "them", "ones") } else { ("exists", "it", "one") };
+            self.ask(
                 format!(
-                    "{CLAUDE_MD} already exists in the document directory.\nReplace it with the standard one of Mind PKM? Changes made to it will be lost."
+                    "In the document directory, {these} already {exist}.\nReplace {them} with the standard {ones} of Mind PKM? Changes made to {them} will be lost."
                 ),
-                ConfirmAction::ReplaceClaudeMd(doc_dir),
-            ),
-            None => {}
+                ConfirmAction::ReplaceAgentFiles(doc_dir),
+            );
         }
     }
 
-    /// Writes the standard CLAUDE.md and tells what was done (`verb`).
-    pub(super) fn write_claude_md(&mut self, doc_dir: &Path, verb: &str) {
-        if self.report(commands::claude_md_write(doc_dir)).is_some() {
-            self.status.set(format!("{verb} {CLAUDE_MD}"));
+    /// Writes the standard files for AI agents and tells what was done.
+    pub(super) fn write_agent_files(&mut self, doc_dir: &Path, done: &str) {
+        if self.report(commands::agent_files_write(doc_dir)).is_some() {
+            self.status.set(done);
         }
     }
 
@@ -518,6 +523,16 @@ impl App {
             Task::perform(blocking(move || crate::search::update_index(&doc_dir)), |r| MapMsg::IndexUpdated(r).into()),
         ])
     }
+}
+
+/// The standard files as the user is told of them: `CLAUDE.md` and the skill,
+/// whichever of its files.
+fn agent_files_text(names: &[&str]) -> String {
+    let mut parts: Vec<&str> = names.iter().copied().filter(|n| !n.starts_with(".claude/")).collect();
+    if parts.len() < names.len() {
+        parts.push("the mind-pkm skill");
+    }
+    parts.join(" and ")
 }
 
 /// Open only web and email URLs from documents.

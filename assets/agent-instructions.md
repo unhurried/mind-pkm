@@ -18,15 +18,15 @@ This file is written by Mind PKM (PKM > Add / Update CLAUDE.md) and replaced whe
 - The map is the `.mm` file for this directory (usually next to it or inside it). Its `root > config > docDirPath` names this directory.
 - Stay inside this directory. Ask before deleting anything; do not remove a page's `.assets/` apart from its page.
 
-## Commands
+## Searching and tasks
 
-If `mind-pkm` (on Windows `mind-pkm.exe`) can be run, prefer it to searching files or editing the map by hand. It prints JSON; `mind-pkm help` lists all options:
+The skill `mind-pkm` in `.claude/skills/mind-pkm/` has a script that searches the pages and attachments, lists the tasks and adds one to ToDo. Prefer it to working these out from the map by hand; its `SKILL.md` tells more:
 
-- `mind-pkm search KEYWORD...` searches the pages with the full-text index (`--scope attachments` or `all`: also PDF and Office files). The first search builds the index and can take minutes.
-- `mind-pkm tasks` lists the tasks: ToDo, Due Today, Past Due and the others.
-- `mind-pkm add-todo TEXT` adds a task at the top of ToDo; with `--page NAME` also to that page's Next Steps.
-
-They use the map last opened in Mind PKM. `--map FILE` names another one, and `--dir DIR` this directory if the path in the map does not exist on this machine.
+```
+python3 .claude/skills/mind-pkm/scripts/mind_pkm.py search KEYWORD...
+python3 .claude/skills/mind-pkm/scripts/mind_pkm.py tasks
+python3 .claude/skills/mind-pkm/scripts/mind_pkm.py add-todo "TEXT" [--page "PAGE"]
+```
 
 ## The map
 

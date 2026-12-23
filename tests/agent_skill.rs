@@ -1,0 +1,354 @@
+//! The script of the agent skill (`assets/agent-skill/`), written to a
+//! document directory and run as an agent runs it. It has rules of the
+//! application in Python; here both work on the same documents and must agree.
+
+use chrono::{Days, Local, NaiveDate};
+use mind_pkm::mindmap::{MindMap, NodeId};
+use mind_pkm::pkm::tasks::{self, Heading, PageItem};
+use mind_pkm::pkm::{commands, next_steps};
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::OnceLock;
+
+/// The Python to run the script with (`tools/check.sh` needs one as well).
+/// On Windows `python3` may be a stub that only opens the Store.
+fn python() -> &'static str {
+    static PYTHON: OnceLock<&str> = OnceLock::new();
+    PYTHON.get_or_init(|| {
+        let works = |name: &&str| {
+            let check = "import sys; sys.exit(sys.version_info < (3, 9))";
+            Command::new(name).args(["-c", check]).output().is_ok_and(|o| o.status.success())
+        };
+        ["python3", "python"].into_iter().find(works).expect("Python 3.9 or later")
+    })
+}
+
+struct Documents {
+    _dir: tempfile::TempDir,
+    doc_dir: PathBuf,
+    path: PathBuf,
+    map: MindMap,
+}
+
+impl Documents {
+    /// A document directory next to its map, with the skill in it.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let doc_dir = dir.path().join("文書 1");
+        std::fs::create_dir(&doc_dir).unwrap();
+        commands::agent_files_write(&doc_dir).unwrap();
+        let mut map = MindMap::new("root");
+        let mut parent = map.root();
+        for text in ["config", "docDirPath", "文書 1"] {
+            parent = map.add_child(parent, text);
+        }
+        map.add_child(map.root(), "ToDo");
+        let path = dir.path().join("map.mm");
+        map.save(&path).unwrap();
+        Documents { _dir: dir, doc_dir, path, map }
+    }
+
+    fn page(&mut self, parent: NodeId, name: &str, text: &str) -> NodeId {
+        let file = self.doc_dir.join(format!("{name}.md"));
+        std::fs::write(&file, text).unwrap();
+        let node = self.map.add_child(parent, name);
+        self.map.set_link_file(node, &file);
+        node
+    }
+
+    fn todo(&self) -> NodeId {
+        self.map.find_child_by_text(self.map.root(), "ToDo").unwrap()
+    }
+
+    fn save(&mut self) {
+        self.map.save(&self.path).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let script = self.doc_dir.join(".claude/skills/mind-pkm/scripts/mind_pkm.py");
+        Command::new(python()).arg(script).args(args).output().unwrap()
+    }
+
+    fn output(&self, args: &[&str]) -> String {
+        let done = self.run(args);
+        assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8(done.stdout).unwrap().trim_end().to_string()
+    }
+
+    /// What the script says is wrong.
+    fn error(&self, args: &[&str]) -> String {
+        let done = self.run(args);
+        assert_eq!((done.status.code(), done.stdout.len()), (Some(1), 0), "{args:?}");
+        String::from_utf8(done.stderr).unwrap()
+    }
+
+    /// The tasks as the application lists them, written like the script does.
+    fn tasks(&self, show_done: bool, today: NaiveDate) -> String {
+        let mut map = MindMap::load(&self.path).unwrap();
+        let update = next_steps::compute(&next_steps::snapshot(&map, &self.doc_dir), today);
+        next_steps::apply(&mut map, &update);
+        let pages = Some(update.pages.as_slice());
+        let sections = tasks::task_list(&map, Some(&self.doc_dir), pages, &update.task_pages, show_done, today);
+        let task = |t: &tasks::Task| {
+            let page = t.task_page.as_ref();
+            format!(
+                "{{\"text\": {}, \"due\": {}, \"page\": {}, \"status\": {}, \"parent\": {}}}",
+                json(Some(&t.text)),
+                json(t.due.as_ref().map(|(date, _)| date.as_str())),
+                json(t.page.as_deref()),
+                json(page.map(|p| p.status.as_str())),
+                json(page.and_then(|p| p.parent.as_deref())),
+            )
+        };
+        let section = |s: &tasks::Section| {
+            let name = match s.heading {
+                Heading::ToDo => "ToDo",
+                Heading::DueToday => "Due Today",
+                Heading::PastDue => "Past Due",
+                Heading::Others => "Others",
+            };
+            let tasks: Vec<String> = s.tasks.iter().map(task).collect();
+            format!("{{\"section\": \"{name}\", \"tasks\": [{}]}}", tasks.join(",\n"))
+        };
+        format!("[{}]", sections.iter().map(section).collect::<Vec<_>>().join(",\n"))
+    }
+}
+
+fn json(text: Option<&str>) -> String {
+    text.map_or("null".into(), |t| format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\"")))
+}
+
+/// Documents with every kind of task there is.
+fn many_tasks(today: NaiveDate) -> Documents {
+    let mut d = Documents::new();
+    let day = |offset: i64| {
+        let days = Days::new(offset.unsigned_abs());
+        let date = if offset < 0 { today - days } else { today + days };
+        date.format("%y/%m/%d").to_string()
+    };
+    let root = d.map.root();
+    let (now, past, older, later) = (day(0), day(-3), day(-9), day(5));
+    let trip = d.page(
+        root,
+        "旅行 #1",
+        &format!(
+            "\u{feff}## Contents\r\n\r\n### Next Steps\r\n\r\n* {now} 予約 \"A\\B\"\r\n  * 注意\r\n\r\n  * more\r\n* {older} old\r\n- in ToDo\r\n* x\r\n* 😀\r\n*  two  \r\n\r\n### Other\r\n* no step\r\n"
+        ),
+    );
+    d.page(
+        trip,
+        "Pack",
+        &format!("---\nstatus: open # now\ndue: \"{past}\"\n---\n### Next Steps\n* {past} socks\n* bag\n"),
+    );
+    d.page(trip, "Paid", "---\nstatus: Done\n---\n");
+    d.page(trip, "Later", &format!("---\r\nother: x\r\ndue: {later}\r\nstatus: whatever\r\n...\r\ntext"));
+    let group = d.map.add_child(root, "group");
+    d.page(group, "Alone", "---\nstatus:\n---\n### Next Steps");
+    d.page(group, "Odd date", "### Next Steps\n* 24/02/31 clamped\n* 24/13/01 no date\n* 240101 none");
+    d.page(group, "No steps", "* loose\n");
+    let archive = d.map.add_child(root, "Archive");
+    d.page(archive, "Old", &format!("### Next Steps\n* {past} archived but due\n* archived\n"));
+    d.page(archive, "Old task", "---\nstatus: open\n---\n");
+    // Links that make no page: a missing file, another name, a file elsewhere.
+    let broken = d.page(root, "Gone", "### Next Steps\n* gone\n");
+    std::fs::remove_file(d.doc_dir.join("Gone.md")).unwrap();
+    d.map.add_child(broken, "kept");
+    let renamed = d.page(root, "Named", "### Next Steps\n* named\n");
+    d.map.set_text(renamed, "another name");
+    let web = d.map.add_child(root, "web");
+    d.map.set_link(web, Some("https://example.org/a.md"));
+    // A node that links another node stands for its page.
+    let id = format!("#{}", d.map.freeplane_id(trip));
+    let alias = d.map.add_child(group, "旅行 #1");
+    d.map.set_link(alias, Some(&id));
+
+    let todo = d.todo();
+    let item = |page: &str, item: &str| PageItem { page: page.into(), item: item.into() };
+    let dir = d.doc_dir.clone();
+    tasks::add_to_todo(&mut d.map, &dir, &[item("旅行 #1", "in ToDo"), item("Pack", "no longer there")]).unwrap();
+    tasks::add_pages_to_todo(&mut d.map, &dir, &["Alone".into()]).unwrap();
+    d.map.add_child(todo, &format!("{later} by hand <&>"));
+    let linked = d.map.add_child(todo, "linked");
+    d.map.set_link(linked, Some("https://example.org"));
+    let stale = d.map.add_child(todo, "Past Due");
+    d.map.add_child(stale, "from an earlier day");
+    d.page(todo, "Only in ToDo", "---\nstatus: open\n---\n### Next Steps\n* its step\n");
+    d.save();
+    d
+}
+
+#[test]
+fn the_script_lists_the_tasks_the_application_lists() {
+    let today = Local::now().date_naive();
+    let d = many_tasks(today);
+    let before = std::fs::read(&d.path).unwrap();
+    for show_done in [false, true] {
+        let args: &[&str] = if show_done { &["tasks", "--done"] } else { &["tasks"] };
+        let (listed, expected) = (d.output(args), d.tasks(show_done, today));
+        // Not at midnight.
+        if Local::now().date_naive() == today {
+            assert_eq!(listed, expected);
+            for part in ["予約 \\\"A\\\\B\\\"", "socks", "archived but due", "clamped", "😀", "by hand <&>", "its step"]
+            {
+                assert!(expected.contains(part), "{part} is in none of the lists");
+            }
+            assert_eq!(expected.contains("\"done\""), show_done);
+        }
+    }
+    assert_eq!(std::fs::read(&d.path).unwrap(), before);
+}
+
+/// The map as the application writes it, with the ids and times of
+/// new nodes left out.
+fn without_ids(map: &MindMap, known: &str) -> String {
+    let text = map.to_xml();
+    let line = |l: &str| {
+        let id = l.split(" ID=\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or_default();
+        let new = !id.is_empty() && !known.contains(id);
+        let kept = l.split(' ').filter(|a| !new || !["ID=", "CREATED=", "MODIFIED="].iter().any(|n| a.starts_with(n)));
+        kept.collect::<Vec<_>>().join(" ").replace("/>", ">")
+    };
+    text.lines().map(line).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn the_script_adds_a_task_as_the_application_does() {
+    let today = Local::now().date_naive();
+    let d = many_tasks(today);
+    // The refresh lists the due items on the map, as the application saves it.
+    let mut map = MindMap::load(&d.path).unwrap();
+    let update = next_steps::compute(&next_steps::snapshot(&map, &d.doc_dir), today);
+    next_steps::apply(&mut map, &update);
+    map.save(&d.path).unwrap();
+    let known = std::fs::read_to_string(&d.path).unwrap();
+    let due = format!("{} old", (today - Days::new(9)).format("%y/%m/%d"));
+
+    let new = "26/12/25 電話 \"x\" <&> 😀";
+    let item = |item: &str| PageItem { page: "旅行 #1".into(), item: item.into() };
+    tasks::new_task(&mut map, "alone").unwrap();
+    // One already due is no longer listed there.
+    tasks::add_to_todo(&mut map, &d.doc_dir, &[item(&due)]).unwrap();
+    tasks::add_to_todo(&mut map, &d.doc_dir, &[item(new)]).unwrap();
+
+    assert_eq!(d.output(&["add-todo", "alone"]), "{\"added\": \"alone\"}");
+    let page = d.doc_dir.join("旅行 #1.md");
+    let text = std::fs::read_to_string(&page).unwrap();
+    d.output(&["add-todo", &due, "--page", "旅行 #1"]);
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), text);
+    d.output(&["add-todo", new, "--page", "旅行 #1"]);
+    assert_eq!(without_ids(&MindMap::load(&d.path).unwrap(), &known), without_ids(&map, &known));
+    // Every line that was there is there as it was, but for the one of the due item.
+    let after = std::fs::read_to_string(&d.path).unwrap();
+    let gone: Vec<&str> = known.lines().filter(|l| !after.lines().any(|a| a == *l)).collect();
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    // The page has it as its first step, with its line endings and mark.
+    let expected = text.replacen("\r\n* ", &format!("\r\n* {new}\r\n* "), 1);
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), expected);
+    assert!(d.error(&["add-todo", new, "--page", "旅行 #1"]).contains("already"));
+}
+
+#[test]
+fn a_first_step_goes_where_the_application_puts_it() {
+    use mind_pkm::pkm::steps::PageChange;
+    let texts = [
+        "### Next Steps",
+        "### Next Steps\n",
+        "### Next Steps\r\n\r\n* \r\n\r\n### Other\r\ntext",
+        "a\n### Next Steps\n\n  note\n- one\n* two",
+        "### Next Steps\n* one\r\n* two\n",
+        "### Next Steps\n## Journal\n",
+    ];
+    for text in texts {
+        let mut d = Documents::new();
+        let root = d.map.root();
+        d.page(root, "Plan", text);
+        d.save();
+        d.output(&["add-todo", "new", "--page", "Plan"]);
+        let expected = PageChange::insert_first(text, "new").and_then(|c| c.apply(text)).unwrap().0;
+        assert_eq!(std::fs::read_to_string(d.doc_dir.join("Plan.md")).unwrap(), expected, "{text:?}");
+    }
+}
+
+#[test]
+fn what_cannot_be_added_changes_nothing() {
+    let mut d = Documents::new();
+    let root = d.map.root();
+    d.page(root, "Plan", "no heading\n");
+    d.page(root, "Steps", "### Next Steps\n* one\n");
+    d.save();
+    let before = std::fs::read(&d.path).unwrap();
+    assert!(d.error(&["add-todo", "new", "--page", "Plan"]).contains("no Next Steps heading"));
+    assert!(d.error(&["add-todo", "new", "--page", "Missing"]).contains("no page Missing"));
+    assert!(d.error(&["add-todo", "new", "--page", "../文書 1/Steps"]).contains("no page"));
+    assert!(d.error(&["add-todo", "a\nb"]).contains("one line"));
+    assert!(d.error(&["add-todo", " "]).contains("one line"));
+    assert_eq!(std::fs::read(&d.path).unwrap(), before);
+    // Without a ToDo node the page stays as it is too; nor is half a map changed.
+    d.map.delete(d.todo());
+    d.save();
+    assert!(d.error(&["add-todo", "new", "--page", "Steps"]).contains("ToDo node is missing."));
+    std::fs::write(&d.path, &before[..before.len() - 20]).unwrap();
+    let map = d.path.display().to_string();
+    assert!(d.error(&["add-todo", "new", "--page", "Steps", "--map", &map]).contains("not a complete map"));
+    assert_eq!(std::fs::read_to_string(d.doc_dir.join("Steps.md")).unwrap(), "### Next Steps\n* one\n");
+    assert_eq!(d.run(&["tasks", "--nope"]).status.code(), Some(2));
+}
+
+/// Maps written by Freeplane: rich text, an emoji as two references, icons
+/// and a path of another machine.
+#[test]
+fn a_map_of_freeplane_on_another_machine_is_read_and_changed() {
+    let d = Documents::new();
+    std::fs::write(d.doc_dir.join("Plan.md"), "### Next Steps\n* one\n").unwrap();
+    let map = "<map version=\"freeplane 1.12.1\">\n<!-- <node TEXT=\"no\"> -->\n<node LOCALIZED_TEXT=\"r\" ID=\"ID_1\"><hook NAME=\"x\"/>\n\
+        <node TEXT=\"config\" ID=\"ID_2\">\n<node TEXT=\"docDirPath\" ID=\"ID_3\">\n<node TEXT=\"C:\\Notes\\&#x6587;&#x66f8; 1\" ID=\"ID_4\"/>\n</node>\n</node>\n\
+        <node ID=\"ID_5\" LINK=\"file:/C:/Notes/%E6%96%87%E6%9B%B8%201/Plan.md\"><richcontent TYPE=\"NODE\">\n<html><head><style>p { }</style></head><body><p>\n  Plan\n</p></body></html>\n</richcontent>\n</node>\n\
+        <node TEXT='ToDo' FOLDED=\"true\" ID=\"ID_6\"><icon BUILTIN=\"idea\"/>\n</node>\n<node TEXT=\"&#xd83d;&#xde00;\" ID=\"ID_7\"/>\n</node>\n</map>\n";
+    std::fs::write(&d.path, map).unwrap();
+    let listed = d.output(&["tasks"]);
+    assert!(listed.contains("{\"text\": \"one\", \"due\": null, \"page\": \"Plan\""), "{listed}");
+    d.output(&["add-todo", "two", "--page", "Plan"]);
+    let changed = std::fs::read_to_string(&d.path).unwrap();
+    let (before, rest) = changed.split_once("<node TEXT=\"two (Plan)\" ").unwrap();
+    let (new, after) = rest.split_once("/>\n").unwrap();
+    assert_eq!(format!("{before}{after}"), map);
+    assert!(new.ends_with("LINK=\"%E6%96%87%E6%9B%B8%201/Plan.md\""), "{new}");
+    let read = MindMap::load(&d.path).unwrap();
+    let todo = read.find_child_by_text(read.root(), "ToDo").unwrap();
+    assert_eq!(read.child_texts(todo), ["two (Plan)"]);
+}
+
+#[test]
+fn search_finds_pages_and_attachments_by_every_keyword() {
+    use std::io::Write;
+    let mut d = Documents::new();
+    let root = d.map.root();
+    d.page(root, "計画", "\u{feff}一行目\r\n予約した ＨＯＴＥＬ です\r\n");
+    d.page(root, "予約 hotel", "nothing\n");
+    d.page(root, "Other", "予約 only\n");
+    let assets = d.doc_dir.join("計画.assets");
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::write(assets.join("note.md"), "hotel 予約\n").unwrap();
+    std::fs::write(assets.join("broken.docx"), "no archive").unwrap();
+    let mut docx = zip::ZipWriter::new(std::fs::File::create(assets.join("letter.docx")).unwrap());
+    docx.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    docx.write_all("<w:p><w:r><w:t>first</w:t></w:r></w:p><w:p><w:t xml:space=\"preserve\">予</w:t><w:t>約 &amp; hotel</w:t></w:p>".as_bytes()).unwrap();
+    docx.finish().unwrap();
+
+    let paths = |args: &[&str]| -> Vec<String> {
+        let out = d.output(args);
+        out.lines().map(|l| l.split("\"path\": \"").nth(1).unwrap().split('"').next().unwrap().to_string()).collect()
+    };
+    // The one named so first; the skill and dot-directories are no documents.
+    assert_eq!(paths(&["search", "予約", "Hotel"]), ["予約 hotel.md", "計画.md"]);
+    assert_eq!(paths(&["search", "予約　hotel", "--limit", "1"]), ["予約 hotel.md"]);
+    let mut attachments = paths(&["search", "予約", "hotel", "--scope", "attachments"]);
+    attachments.sort();
+    assert_eq!(attachments, ["計画.assets/letter.docx", "計画.assets/note.md"]);
+    assert_eq!(paths(&["search", "予約", "hotel", "--scope", "all"]).len(), 4);
+    assert_eq!(paths(&["search", "mind_pkm"]), ["CLAUDE.md"]);
+    assert!(
+        d.output(&["search", "です"]).contains("\"matches\": [{\"line\": 2, \"text\": \"予約した ＨＯＴＥＬ です\"}]")
+    );
+    assert!(d.output(&["search", "letter", "--scope", "all"]).contains("\"matches\": []"));
+}
