@@ -117,6 +117,10 @@ mod tests {
         assert_eq!(cells_markdown(&grid), "| a   | b   |\n| --- | --- |\n| 1   | 2   |");
         // Indented text is no table; what this editor copied goes back as it was.
         assert_eq!(convert("def g():\n\treturn 1", None, false, false, None), text("def g():\n\treturn 1"));
+        assert_eq!(convert("\treturn 1", None, false, false, None), text("\treturn 1"));
+        // One row copied from a spreadsheet is, also with its first cell empty.
+        let row = "<table><tr><td></td><td>b</td></tr></table>";
+        assert_eq!(convert("\tb", Some(row), false, false, None), Paste::Cells(vec![vec!["".into(), "b".into()]]));
         assert_eq!(convert("a\tb\n1\t2", None, false, false, Some("a\tb\n1\t2")), text("a\tb\n1\t2"));
     }
 

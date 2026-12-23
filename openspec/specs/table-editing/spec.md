@@ -137,6 +137,10 @@ Text SHALL count as tab-separated only when every row has the same number of cel
 - **WHEN** the plain text `def g():` / `<tab>return 1` is pasted into a paragraph
 - **THEN** it is inserted as text, not as a table
 
+#### Scenario: Pasting one line that starts with a tab
+- **WHEN** the plain text `<tab>return 1` is pasted into a paragraph
+- **THEN** it is inserted as text, not as a table
+
 #### Scenario: Pasting part of a web page with a table
 - **WHEN** HTML with a paragraph, a list and a table is pasted
 - **THEN** the paragraph, the list and the table are all inserted as Markdown, in that order

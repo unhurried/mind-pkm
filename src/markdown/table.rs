@@ -459,7 +459,7 @@ pub fn parse_tsv(text: &str) -> Option<Vec<Vec<String>>> {
     row.push(cell);
     grid.push(row);
     let columns = grid[0].len();
-    if grid.iter().any(|r| r.len() != columns) || (grid.len() > 1 && grid.iter().all(|r| r[0].trim().is_empty())) {
+    if grid.iter().any(|r| r.len() != columns) || grid.iter().all(|r| r[0].trim().is_empty()) {
         return None;
     }
     Some(grid.into_iter().map(|r| r.iter().map(|c| text_to_cell(c.trim())).collect()).collect())
@@ -696,6 +696,7 @@ mod tests {
     fn tab_indented_text_is_no_grid() {
         assert_eq!(parse_tsv("def g():\n\treturn 1"), None);
         assert_eq!(parse_tsv("\tone\n\ttwo"), None);
+        assert_eq!(parse_tsv("\tone"), None);
         assert_eq!(parse_tsv("a\tb\nc"), None);
         assert_eq!(parse_tsv("a\tb"), Some(vec![vec!["a".into(), "b".into()]]));
         assert_eq!(parse_tsv("\tb\nc\td").unwrap()[0], vec!["", "b"]);
