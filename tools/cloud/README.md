@@ -3,7 +3,7 @@
 The Claude Code hook and Codex adapter share `common.sh`: the pinned Rust
 installation, locked crate fetch, verified IPADIC archive cache, and test
 prebuild. Tool versions come from `rust-toolchain.toml` and `mise.toml`.
-The dictionary archive/hash/cache format matches Lindera 6.2.0; review these
+The dictionary archive/hash/cache format matches Lindera 7.4.3; review these
 parameters when updating Lindera. TLS and archive verification stay enabled.
 
 Platform-specific setup stays in the adapters:

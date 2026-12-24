@@ -3,8 +3,8 @@ mod pdf_doc;
 
 pub use self::pdf_doc::PDF_DOC_ENCODING;
 use crate::Result;
-use crate::parser_aux::substr;
 use cmap::ToUnicodeCMap;
+use encoding_rs::UTF_16BE;
 
 pub fn bytes_to_string(encoding: &[Option<u16>; 256], bytes: &[u8], out: &mut String) -> Result<()> {
     for b in bytes {
@@ -49,9 +49,44 @@ impl Encoding {
     }
 
     pub fn write_to_string(&self, bytes: &[u8], out: &mut String) -> Result<()> {
-        let Self::UnicodeMapEncoding(map) = self;
-        map.decode(bytes, out);
-        Ok(())
+        match self {
+            Self::UnicodeMapEncoding(unicode_map) => {
+                let mut output_bytes = Vec::new();
+
+                // source codes can have a variadic length from 1 to 4 bytes
+                let mut bytes_in_considered_code = 0u8;
+                let mut considered_source_code = 0u32;
+                for byte in bytes {
+                    if bytes_in_considered_code == 4 {
+                        let mut value = unicode_map.get_or_replacement_char(considered_source_code, 4);
+                        considered_source_code = 0;
+                        bytes_in_considered_code = 0;
+                        output_bytes.append(&mut value);
+                    }
+                    bytes_in_considered_code += 1;
+                    considered_source_code = considered_source_code * 256 + *byte as u32;
+                    if let Some(mut value) =
+                        unicode_map.get_for_decoding(considered_source_code, bytes_in_considered_code)
+                    {
+                        considered_source_code = 0;
+                        bytes_in_considered_code = 0;
+                        output_bytes.append(&mut value);
+                    }
+                }
+                if bytes_in_considered_code > 0 {
+                    let mut value =
+                        unicode_map.get_or_replacement_char(considered_source_code, bytes_in_considered_code);
+                    output_bytes.append(&mut value);
+                }
+                let utf16_str: Vec<u8> = output_bytes
+                    .iter()
+                    .flat_map(|it| [(it / 256) as u8, (it % 256) as u8])
+                    .collect();
+
+                out.push_str(UTF_16BE.decode(&utf16_str).0.as_ref());
+                Ok(())
+            }
+        }
     }
 
     pub fn string_to_bytes(&self, text: &str) -> Vec<u8> {
@@ -63,9 +98,8 @@ impl Encoding {
     pub fn write_to_bytes(&self, text: &str, out: &mut Vec<u8>) {
         match self {
             Self::UnicodeMapEncoding(unicode_map) => {
-                let mut i = 0;
-                while i < text.chars().count() {
-                    let current_unicode_seq: Vec<u16> = substr(text, i, 1).encode_utf16().collect();
+                for c in text.chars() {
+                    let current_unicode_seq: Vec<u16> = c.encode_utf16(&mut [0u16; 2]).to_vec();
 
                     if let Some(entries) = unicode_map.get_source_codes_for_unicode(&current_unicode_seq) {
                         if let Some(entry) = entries.first() {
@@ -96,7 +130,6 @@ impl Encoding {
                             "Unicode sequence {current_unicode_seq:04X?} not found in ToUnicode CMap, skipping."
                         );
                     }
-                    i += 1;
                 }
             }
         }
@@ -142,5 +175,4 @@ mod tests {
 
         assert_eq!(result.unwrap(), "\u{0024}");
     }
-
 }

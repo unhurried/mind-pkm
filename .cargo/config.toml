@@ -4,3 +4,6 @@
 # every profile, target and toolchain; outside target/, it survives `cargo clean`.
 # So only the first build needs the network.
 LINDERA_BUILD_DICTIONARY_CACHE_DIR = { value = ".cache/lindera", relative = true }
+# Built from the IPADIC source archive (licenses/README.md), not downloaded as the
+# dictionary Lindera publishes. tools/cloud/common.sh fetches the same archive.
+LINDERA_BUILD_DICTIONARY_FROM_SOURCE = "1"

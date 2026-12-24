@@ -1,6 +1,7 @@
 //! Path arithmetic and the conversion between file paths and the link URIs
 //! Freeplane stores in a node's `LINK` attribute.
 
+use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
 
 /// The per-user directory for Mind PKM's settings and generated data.
@@ -34,6 +35,12 @@ pub fn normalize(path: &Path) -> PathBuf {
 pub fn key(path: &Path) -> String {
     let s = normalize(path).to_string_lossy().into_owned();
     if cfg!(windows) { s.replace('/', "\\").to_lowercase() } else { s }
+}
+
+/// The SHA-256 of `bytes` in lowercase hex: a stable file name for a path. The
+/// search index and the recovery copies of earlier versions are found by it.
+pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn same_file(a: &Path, b: &Path) -> bool {
@@ -308,6 +315,12 @@ fn relative_path(target: &Path, base: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha256_hex_keeps_the_names_of_existing_files() {
+        assert_eq!(sha256_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(sha256_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    }
 
     #[cfg(not(windows))]
     #[test]

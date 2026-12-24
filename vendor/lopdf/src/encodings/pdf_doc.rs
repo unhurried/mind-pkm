@@ -2,8 +2,8 @@
 // Used for PDF object strings and passwords. Fonts use their own ToUnicode.
 pub const PDF_DOC_ENCODING: [Option<u16>; 256] = [
     None, None, None, None, None, None,
-    None, None, None, None, None, None,
-    None, None, None, None, None, None,
+    None, None, None, Some(0x0009), Some(0x000a), None,
+    None, Some(0x000d), None, None, None, None,
     None, None, None, None, None, None,
     Some(0x02d8), Some(0x02c7), Some(0x02c6), Some(0x02d9), Some(0x02dd), Some(0x02db),
     Some(0x02da), Some(0x02dc), Some(0x0020), Some(0x0021), Some(0x0022), Some(0x0023),

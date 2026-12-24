@@ -1,7 +1,7 @@
 [tools]
 # Latest LTS, pinned so local development and CI use the same runtime.
-node = "26.13.0"
-"npm:@fission-ai/openspec" = "1.16.1"
+node = "26.15.1"
+"npm:@fission-ai/openspec" = "2.4.2"
 
 [settings]
 # `mise install` also installs Rust as pinned in rust-toolchain.toml (through

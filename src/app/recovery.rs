@@ -15,7 +15,6 @@ use super::{App, Message};
 use crate::mindmap::{FileVersion, MindMap};
 use crate::paths;
 use iced::Task;
-use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -62,7 +61,7 @@ impl Recovery {
         // Unlocked first: it may be the same map again.
         self.held = None;
         let dir = self.config_dir.as_ref()?.join(RECOVERY_DIR_NAME);
-        let name = path.map_or(UNTITLED_NAME.into(), |p| format!("{:x}", Sha256::digest(paths::key(p))));
+        let name = path.map_or(UNTITLED_NAME.into(), |p| paths::sha256_hex(paths::key(p)));
         std::fs::create_dir_all(&dir).ok()?;
         let lock = dir.join(format!("{name}.lock"));
         let lock = File::options().read(true).write(true).create(true).truncate(false).open(lock).ok()?;

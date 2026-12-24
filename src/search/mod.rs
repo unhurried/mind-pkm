@@ -13,7 +13,6 @@ pub mod extract;
 use crate::paths;
 use crate::pkm::{self, INDEX_DIR_NAME};
 use analyzer::{CONTENT_TOKENIZER, FILENAME_TOKENIZER, JapaneseTokenizer};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
@@ -30,8 +29,9 @@ use tantivy::{DocAddress, Index, IndexReader, Order, ReloadPolicy, TantivyDocume
 
 /// Bump whenever the analyzer or the indexed fields change so that old and new
 /// tokens no longer match; update_index() then rebuilds the index from scratch.
-// Version 2 also discards content previously indexed through links.
-pub const INDEX_SCHEMA_VERSION: u32 = 3;
+// Version 2 also discards content previously indexed through links. Version 4:
+// Lindera 7 splits some text differently.
+pub const INDEX_SCHEMA_VERSION: u32 = 4;
 
 const TANTIVY_SUBDIR_NAME: &str = "tantivy";
 const META_FILE_NAME: &str = "tantivy.meta";
@@ -159,8 +159,7 @@ fn cache_dir(config_dir: &Path, doc_dir: &Path) -> PathBuf {
     use std::os::windows::ffi::OsStrExt;
     #[cfg(windows)]
     let path_bytes: Vec<u8> = doc_dir.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect();
-    let id = Sha256::digest(path_bytes);
-    config_dir.join(INDEX_DIR_NAME).join(format!("{id:x}"))
+    config_dir.join(INDEX_DIR_NAME).join(paths::sha256_hex(path_bytes))
 }
 
 /// Check both the cache's ancestors and its contents before Tantivy gets any

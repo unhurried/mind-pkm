@@ -15,7 +15,7 @@ if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
   exit 0
 fi
 
-# Keep the output of apt-get, md5sum, the installers and anything else out of
+# Keep the output of apt-get, sha256sum, the installers and anything else out of
 # the session's context.
 exec 1>&2
 

@@ -2,7 +2,7 @@ use crate::cmap_section::{CMapParseError, CMapSection, CodeLen, SourceCode};
 use crate::parser::cmap_parser::parse;
 
 use log::error;
-use rangemap::{RangeInclusiveMap, RangeInclusiveSet};
+use rangemap::RangeInclusiveMap;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use thiserror::Error;
@@ -15,7 +15,7 @@ use thiserror::Error;
 #[derive(Debug, Default)]
 pub struct ToUnicodeCMap {
     pub bf_ranges: [RangeInclusiveMap<SourceCode, BfRangeTarget>; 4],
-    code_spaces: [RangeInclusiveSet<SourceCode>; 4],
+    codespace_ranges: Vec<(SourceCode, SourceCode, CodeLen)>,
     reverse_map: OnceLock<HashMap<Vec<u16>, Vec<ReverseCMapEntry>>>,
 }
 /// Represents the information needed to map a Unicode sequence back to a source code.
@@ -44,10 +44,22 @@ impl From<CMapParseError> for UnicodeCMapError {
 impl ToUnicodeCMap {
     const REPLACEMENT_CHAR: u16 = 0xfffd;
 
+    /// The most entries [`build_reverse_map`](Self::build_reverse_map) will create.
+    ///
+    /// The reverse map holds one entry per source code of every `bfrange`. A `bfrange`
+    /// may declare a source-code span up to the full 4-byte range (`<00000000>
+    /// <FFFFFFFF>`), so a stream of a few hundred bytes can request billions of entries
+    /// and exhaust memory. The reverse map is only consulted when *encoding* text with a
+    /// ToUnicode CMap; text extraction and decoding never read it. Capping the number of
+    /// entries bounds the allocation while leaving every real font — whose codes number
+    /// in the thousands at most — fully mapped. 2^16 is the size of the whole two-byte
+    /// code space.
+    const MAX_REVERSE_MAP_ENTRIES: usize = 1 << 16;
+
     pub fn new() -> ToUnicodeCMap {
         ToUnicodeCMap {
             bf_ranges: [(); 4].map(|_| RangeInclusiveMap::new()),
-            code_spaces: std::array::from_fn(|_| RangeInclusiveSet::new()),
+            codespace_ranges: Vec::new(),
             reverse_map: OnceLock::new(),
         }
     }
@@ -61,14 +73,7 @@ impl ToUnicodeCMap {
         let mut cmap = Self::new();
         for section in cmap_sections {
             match section {
-                CMapSection::CsRange(ranges) => {
-                    for (start, end, len) in ranges {
-                        if end < start {
-                            return Err(UnicodeCMapError::InvalidCodeRange);
-                        }
-                        cmap.code_spaces[usize::from(len) - 1].insert(start..=end);
-                    }
-                }
+                CMapSection::CsRange(ranges) => cmap.codespace_ranges.extend(ranges),
                 CMapSection::BfChar(char_mappings) => {
                     for ((code, code_len), dst) in char_mappings {
                         cmap.put_char(code, code_len, dst);
@@ -100,36 +105,120 @@ impl ToUnicodeCMap {
         Ok(cmap)
     }
 
-    /// Use the code space to consume unmapped codes without losing alignment.
-    pub fn decode(&self, mut bytes: &[u8], out: &mut String) {
-        let has_code_space = self.code_spaces.iter().any(|set| !set.is_empty());
-        let mut utf16 = Vec::new();
-        while !bytes.is_empty() {
-            let mut code = 0;
-            let mut decoded = false;
-            for (i, &byte) in bytes.iter().take(4).enumerate() {
-                code = (code << 8) | u32::from(byte);
-                if has_code_space && !self.code_spaces[i].contains(&code) {
-                    continue;
-                }
-                if let Some(value) = self.get(code, i as u8 + 1) {
-                    utf16.extend(value);
-                } else if has_code_space {
-                    // Keep unknown text from joining adjacent searchable words.
-                    utf16.push(Self::REPLACEMENT_CHAR);
-                } else {
-                    continue;
-                }
-                bytes = &bytes[i + 1..];
-                decoded = true;
-                break;
-            }
-            if !decoded {
-                utf16.push(Self::REPLACEMENT_CHAR);
-                bytes = &bytes[1..];
+    /// The CMap to decode a simple font with. A simple font's character codes are always
+    /// one byte (ISO 32000-1, 9.6.1), but its ToUnicode CMap is often written with a two-byte
+    /// codespace and two-byte keys such as `<0041>`; read as is, two codes would be taken
+    /// for one. Each code 0..=255 is therefore looked up as a one-byte key, then as a two-byte
+    /// key, and a code the CMap does not map is taken from `fallback` (the font's /Encoding),
+    /// since ToUnicode CMaps often cover only some of a font's codes.
+    pub(crate) fn for_simple_font(&self, mut fallback: impl FnMut(u8) -> Option<Vec<u16>>) -> ToUnicodeCMap {
+        let mut cmap = Self::new();
+        for code in 0..=u8::MAX {
+            let unicode = self
+                .get(code as SourceCode, 1)
+                .or_else(|| self.get(code as SourceCode, 2))
+                .or_else(|| fallback(code));
+            if let Some(unicode) = unicode {
+                cmap.put_char(code as SourceCode, 1, unicode);
             }
         }
-        out.extend(char::decode_utf16(utf16).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+        cmap.codespace_ranges.push((0x00, 0xFF, 1));
+        cmap
+    }
+
+    /// This CMap read with the codespace of a composite font whose codes are two bytes, as the
+    /// `Identity-H` and `Identity-V` CMaps give them. ISO 32000-1, 9.10.3, requires a ToUnicode
+    /// CMap's codespace to match the font's CMap, but some producers write ranges that do not, such
+    /// as `<0000> <4C4F>` for a font whose codes run past `4F` in their second byte.
+    pub(crate) fn with_two_byte_codespace(mut self) -> ToUnicodeCMap {
+        self.codespace_ranges = vec![(0x0000, 0xFFFF, 2)];
+        self
+    }
+
+    fn build_reverse_map(&self) -> HashMap<Vec<u16>, Vec<ReverseCMapEntry>> {
+        let mut rev_map = HashMap::new();
+        let mut entries = 0usize;
+
+        'ranges: for (code_len_idx, ranges) in self.bf_ranges.iter().enumerate() {
+            let code_len = (code_len_idx + 1) as u8;
+            for (range, target) in ranges.iter() {
+                for src_code in range.clone() {
+                    let unicode_sequence: Option<Vec<u16>> = match target {
+                        BfRangeTarget::UTF16CodePoint { offset } => {
+                            Some(vec![u32::wrapping_add(src_code, *offset) as u16])
+                        }
+                        BfRangeTarget::HexString(hex_str_vec) => {
+                            // If the hex_str_vec itself is the target for a single src_code in a bfchar-like mapping
+                            // or if it's a base for a bfrange where only the last element increments.
+                            if src_code == *range.start() {
+                                // Simplified: assume direct mapping for start of range
+                                Some(hex_str_vec.clone())
+                            } else if hex_str_vec.len() == 1 {
+                                // For ranges like <01> <05> <0041>
+                                Some(vec![hex_str_vec[0].wrapping_add((src_code - range.start()) as u16)])
+                            } else if !hex_str_vec.is_empty() {
+                                // For ranges like <01> <05> [<0041> <0042> ...]
+                                let mut current_hex_str = hex_str_vec.clone();
+                                if let Some(last_val) = current_hex_str.last_mut() {
+                                    *last_val = last_val.wrapping_add((src_code - range.start()) as u16);
+                                    Some(current_hex_str)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                        BfRangeTarget::ArrayOfHexStrings(array_of_hex_str) => {
+                            let index = (src_code - range.start()) as usize;
+                            if index < array_of_hex_str.len() {
+                                Some(array_of_hex_str[index].clone())
+                            } else {
+                                None
+                            }
+                        }
+                    };
+
+                    if let Some(uni_seq) = unicode_sequence
+                        && !uni_seq.is_empty()
+                    {
+                        rev_map.entry(uni_seq).or_insert_with(Vec::new).push(ReverseCMapEntry {
+                            source_code: src_code,
+                            code_len,
+                        });
+                        entries += 1;
+                        if entries >= Self::MAX_REVERSE_MAP_ENTRIES {
+                            error!(
+                                "ToUnicode CMap bfrange reverse map reached the {} entry cap; \
+                                 the remaining source codes are left unmapped for reverse lookup",
+                                Self::MAX_REVERSE_MAP_ENTRIES
+                            );
+                            break 'ranges;
+                        }
+                    }
+                }
+            }
+        }
+        rev_map
+    }
+
+    pub(super) fn get_for_decoding(&self, code: SourceCode, code_len: CodeLen) -> Option<Vec<u16>> {
+        if self.codespace_ranges.is_empty() {
+            return self.get(code, code_len);
+        }
+
+        // Codespace bounds apply to each byte independently (ISO 32000-1, 9.7.5.1).
+        self.codespace_ranges
+            .iter()
+            .any(|&(low, high, len)| {
+                len == code_len
+                    && (0..len).all(|i| {
+                        let shift = 8 * i;
+                        let byte = (code >> shift) as u8;
+                        (low >> shift) as u8 <= byte && byte <= (high >> shift) as u8
+                    })
+            })
+            .then(|| self.get_or_replacement_char(code, code_len))
     }
 
     pub fn get(&self, code: SourceCode, code_len: CodeLen) -> Option<Vec<u16>> {
@@ -188,21 +277,12 @@ impl ToUnicodeCMap {
     /// Gets the source code(s) for a given Unicode sequence.
     /// Prioritizes shorter byte sequences if multiple mappings exist.
     pub fn get_source_codes_for_unicode(&self, unicode_sequence: &[u16]) -> Option<&[ReverseCMapEntry]> {
-        // Text extraction never builds the reverse map or expands ranges.
-        self.reverse_map.get_or_init(|| {
-            let mut map = HashMap::<Vec<u16>, Vec<ReverseCMapEntry>>::new();
-            for (i, ranges) in self.bf_ranges.iter().enumerate() {
-                let code_len = i as u8 + 1;
-                for (range, _) in ranges.iter() {
-                    for source_code in range.clone() {
-                        if let Some(sequence) = self.get(source_code, code_len) {
-                            map.entry(sequence).or_default().push(ReverseCMapEntry { source_code, code_len });
-                        }
-                    }
-                }
-            }
-            map
-        }).get(unicode_sequence).map(Vec::as_slice)
+        // Text extraction never gets here, so it does not pay for the map.
+        // TODO: Add prioritization logic if needed (e.g., prefer shorter code_len)
+        self.reverse_map
+            .get_or_init(|| self.build_reverse_map())
+            .get(unicode_sequence)
+            .map(Vec::as_slice)
     }
 }
 
@@ -219,6 +299,38 @@ pub enum BfRangeTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reverse_map_entries(cmap: &ToUnicodeCMap) -> usize {
+        cmap.build_reverse_map().values().map(|v| v.len()).sum()
+    }
+
+    fn cmap_with_bfrange(lo_hi: &str) -> ToUnicodeCMap {
+        let data = format!(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+             /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
+             1 begincodespacerange\n<00000000> <FFFFFFFF>\nendcodespacerange\n\
+             1 beginbfrange\n{lo_hi} <0041>\nendbfrange\n\
+             endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend"
+        );
+        ToUnicodeCMap::parse(data.into_bytes()).unwrap()
+    }
+
+    // Regression: a `bfrange` declares a source-code span, and `build_reverse_map` used
+    // to create one entry per source code with the only guard being `end < start`. A
+    // span covering the whole 4-byte code space (`<00000000> <FFFFFFFF>`) therefore
+    // requested ~4.29e9 entries (tens of GiB) from a ~150-byte stream, reachable from
+    // `Document::extract_text`. The reverse map is now capped.
+    #[test]
+    fn bfrange_reverse_map_is_bounded() {
+        // A small range is mapped in full.
+        assert_eq!(reverse_map_entries(&cmap_with_bfrange("<00000000> <00000FFF>")), 4096);
+        // The full 4-byte range would be ~4.29e9 entries without the cap; it must not be.
+        let full = cmap_with_bfrange("<00000000> <FFFFFFFF>");
+        assert!(
+            reverse_map_entries(&full) <= ToUnicodeCMap::MAX_REVERSE_MAP_ENTRIES,
+            "reverse map must be bounded by MAX_REVERSE_MAP_ENTRIES"
+        );
+    }
 
     #[test]
     fn put_char_can_be_retrieved() {
@@ -275,5 +387,30 @@ mod tests {
         assert_eq!(cmap.get(0x12, 2), Some(vec![ToUnicodeCMap::REPLACEMENT_CHAR]));
         assert_eq!(cmap.get(0x13, 2), Some(vec![ToUnicodeCMap::REPLACEMENT_CHAR]));
         assert_eq!(cmap.get(0x14, 2), Some(vec![ToUnicodeCMap::REPLACEMENT_CHAR]));
+    }
+
+    #[test]
+    fn bfrange_target_overflow_wraps_instead_of_panicking() {
+        // The last UTF-16 unit of a multi-unit bfrange target is incremented per source code,
+        // so a crafted target ending in <FFFF> overflows for the second code of the range.
+        let data = b"/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+1 beginbfrange
+<01> <02> <D83DFFFF>
+endbfrange
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end";
+        let cmap = ToUnicodeCMap::parse(data.to_vec()).unwrap();
+
+        assert_eq!(cmap.get(0x01, 1), Some(vec![0xD83D, 0xFFFF]));
+        assert_eq!(cmap.get(0x02, 1), Some(vec![0xD83D, 0x0000]));
     }
 }
