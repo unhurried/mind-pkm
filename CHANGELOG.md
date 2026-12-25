@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.52.1](https://github.com/unhurried/mind-pkm/compare/v0.52.0...v0.52.1) (2026-12-25)
+
+### Bug Fixes
+
+* fix(deps): update the toolchain and dependencies to fix reported vulnerabilities ([fdaecfd](https://github.com/unhurried/mind-pkm/commit/fdaecfd))
+
 ## [0.52.0](https://github.com/unhurried/mind-pkm/compare/v0.51.0...v0.52.0) (2026-12-23)
 
 ### Features
