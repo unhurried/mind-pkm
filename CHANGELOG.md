@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.53.0](https://github.com/unhurried/mind-pkm/compare/v0.52.1...v0.53.0) (2026-12-25)
+
+### Features
+
+* feat(editor): break lines with a br tag on Shift+Enter and keep the break while the tag is shown ([9eec4ec](https://github.com/unhurried/mind-pkm/commit/9eec4ec))
+
 ## [0.52.1](https://github.com/unhurried/mind-pkm/compare/v0.52.0...v0.52.1) (2026-12-25)
 
 ### Bug Fixes
