@@ -1111,30 +1111,55 @@ fn enter_quote(text: &str, region: Range<usize>, c: usize, line: Range<usize>, l
     Edited::new(splice(text, c..c, &insert), c + insert.len())
 }
 
-/// Shift+Enter: a line break inside the block.
+/// Shift+Enter: a line break inside the block, as a `<br>` tag in text.
 pub fn shift_enter(text: &str, doc: &Document, region: Range<usize>, sel: Sel) -> Option<Edited> {
-    let r = sel.range();
-    let c = r.start;
     match region_kind(doc, text, &region) {
         BlockKind::Table => None,
         BlockKind::Heading(_) => enter_block(text, doc, region, sel),
         BlockKind::Code { .. } | BlockKind::Math | BlockKind::FrontMatter | BlockKind::Html => {
             enter(text, doc, region, sel)
         }
-        BlockKind::ListItem(_) => {
-            let first = line_range(text, region.start);
-            let width = line_marker(&text[first.clone()]).map_or(0, |m| m.end - m.task.map_or(0, |t| t.len()));
-            let insert = format!("\n{}", " ".repeat(width));
+        kind => {
+            let r = sel.range();
+            let c = r.start;
+            let tagged = splice(text, r.clone(), "<br>");
+            // The first line holding nothing but the tag would be an HTML block.
+            let first = line_range(&tagged, region.start);
+            let line = &tagged[first.clone()];
+            let marker = line_marker(line).map_or(0, |m| m.end);
+            if c <= first.end && line[marker..].trim() == "<br>" {
+                return Some(Edited::new(text.to_string(), sel.head));
+            }
+            if reads_as_tag(&tagged, c) {
+                return Some(Edited::new(tagged, c + "<br>".len()));
+            }
+            // In code or a formula the tag would be text: a new source line.
+            let insert = match kind {
+                BlockKind::ListItem(_) => {
+                    let first = line_range(text, region.start);
+                    let width = line_marker(&text[first]).map_or(0, |m| m.end - m.task.map_or(0, |t| t.len()));
+                    format!("\n{}", " ".repeat(width))
+                }
+                BlockKind::Quote => {
+                    let markers: String =
+                        text[line_range(text, c)].chars().take_while(|c| *c == '>' || *c == ' ').collect();
+                    format!("\n{markers}")
+                }
+                _ => "\n".to_string(),
+            };
             Some(Edited::new(splice(text, r, &insert), c + insert.len()))
         }
-        BlockKind::Quote => {
-            let line = line_range(text, c);
-            let markers: String = text[line].chars().take_while(|c| *c == '>' || *c == ' ').collect();
-            let insert = format!("\n{markers}");
-            Some(Edited::new(splice(text, r, &insert), c + insert.len()))
-        }
-        _ => Some(Edited::new(splice(text, r, "\n"), c + 1)),
     }
+}
+
+/// Whether the parser reads a tag in a line of text at `at`.
+fn reads_as_tag(text: &str, at: usize) -> bool {
+    let doc = Document::parse(text);
+    doc.block_at(at).is_some_and(|block| {
+        doc.block_events(block)
+            .iter()
+            .any(|(event, range)| matches!(event, pulldown_cmark::Event::InlineHtml(_)) && range.start == at)
+    })
 }
 
 /// Backspace with nothing selected: removes a block's marker right before
@@ -1983,7 +2008,7 @@ mod tests {
     fn rules_in_the_blocks_of_a_list_item() {
         // A new paragraph in the item, under its text.
         assert_eq!(enter_at("- p1\n\n  p2‸\n- b"), "- p1\n\n  p2\n\n  ¶\n- b");
-        assert_eq!(shift_enter_at("- p1\n\n  p2‸"), "- p1\n\n  p2\n  ‸");
+        assert_eq!(shift_enter_at("- p1\n\n  p2‸"), "- p1\n\n  p2<br>‸");
         // A fence typed there is completed inside the item.
         assert_eq!(enter_at("- a\n\n  ```‸"), "- a\n\n  ```\n  ‸\n  ```");
         // Typed before other blocks, the fence is a paragraph until Enter (the editor masks it).
@@ -1999,12 +2024,30 @@ mod tests {
     }
 
     #[test]
+    fn shift_enter_where_a_tag_would_be_text_breaks_the_source_line() {
+        assert_eq!(shift_enter_at("`a‸b`"), "`a\n‸b`");
+        assert_eq!(shift_enter_at("- `a‸b`"), "- `a\n  ‸b`");
+        assert_eq!(shift_enter_at("$a‸b$ c"), "$a\n‸b$ c");
+        assert_eq!(shift_enter_at("a \\‸b"), "a \\\n‸b");
+    }
+
+    #[test]
+    fn shift_enter_leaves_an_empty_item_or_quote_line_as_it_is() {
+        // A line holding only `<br>` would be an HTML block.
+        assert_eq!(shift_enter_at("- ‸"), "- ‸");
+        assert_eq!(shift_enter_at("- [ ] ‸"), "- [ ] ‸");
+        assert_eq!(shift_enter_at("> ‸"), "> ‸");
+    }
+
+    #[test]
     fn shift_enter_breaks_lines() {
-        assert_eq!(shift_enter_at("one‸two"), "one\n‸two");
-        assert_eq!(shift_enter_at("- one‸"), "- one\n  ‸");
-        assert_eq!(shift_enter_at("1. one‸"), "1. one\n   ‸");
-        assert_eq!(shift_enter_at("- [ ] one‸"), "- [ ] one\n  ‸");
-        assert_eq!(shift_enter_at("> one‸"), "> one\n> ‸");
+        assert_eq!(shift_enter_at("one‸two"), "one<br>‸two");
+        assert_eq!(shift_enter_at("‸one"), "<br>‸one");
+        assert_eq!(shift_enter_at("one<br>‸"), "one<br><br>‸");
+        assert_eq!(shift_enter_at("- one‸"), "- one<br>‸");
+        assert_eq!(shift_enter_at("1. one‸"), "1. one<br>‸");
+        assert_eq!(shift_enter_at("- [ ] one‸"), "- [ ] one<br>‸");
+        assert_eq!(shift_enter_at("> one‸"), "> one<br>‸");
         assert_eq!(shift_enter_at("# H‸"), "# H\n\n¶");
     }
 

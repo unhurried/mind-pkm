@@ -149,7 +149,7 @@ fn live_runs(display: &Display, base: TextBase, ctx: &Ctx) -> Vec<Run> {
                 push_text(&mut runs, u.shown.clone(), look);
             }
             Look::Marker => push_text(&mut runs, u.shown.clone(), plain(base.size, base.font, p.muted)),
-            Look::Break => {
+            Look::Break | Look::Wrap => {
                 for i in u.shown.clone() {
                     runs.push(Run { shown: i..i + 1, kind: RunKind::Newline });
                 }

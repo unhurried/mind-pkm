@@ -797,11 +797,18 @@ impl Page {
         self.live_replace(shown, text, typed);
     }
 
-    /// Backspace / Delete: the selection, else the character before / after the cursor.
+    /// Backspace / Delete: the selection, else the character before / after
+    /// the cursor, a `<br>` tag there as a whole.
     fn live_delete(&mut self, forward: bool) {
+        let cursor = match self.active.as_ref().map(|a| &a.mode) {
+            Some(Mode::Table(state, _)) => state.cell_sel.head,
+            _ => self.sel.head,
+        };
         let Some(l) = self.live() else { return };
         let shown = if !l.sel.is_empty() {
             Some(l.sel.range())
+        } else if let Some(tag) = l.display.tag_beside(cursor, forward) {
+            Some(tag)
         } else if forward {
             l.display.grapheme_after(l.sel.head)
         } else {

@@ -184,8 +184,18 @@ fn text_lines<'a>(
     cell_align: Option<Alignment>,
 ) -> Element<'a, EditorMsg> {
     let mut lines: Vec<Element<'a, EditorMsg>> = Vec::new();
-    for line in inlines.split(|i| matches!(i, Inline::Break { .. })) {
-        lines.push(text_line(line, base, ctx, width, block, cell_align));
+    for (start, line) in lines_from(inlines) {
+        let view = text_line(line, base, ctx, width, block, cell_align);
+        // An empty line (after a last `<br>`, or between two) has no text to
+        // hit: a press there puts the cursor where the line starts.
+        // A table cell's frame takes its presses.
+        lines.push(match start.filter(|_| line.is_empty() && block.is_some() && cell_align.is_none()) {
+            Some(at) => mouse_area(container(view).width(Fill))
+                .on_press(EditorMsg::PressedAt(at))
+                .on_right_press(EditorMsg::RightClicked(RightClick::At(at)))
+                .into(),
+            None => view,
+        });
     }
     if lines.len() == 1 {
         return lines.pop().unwrap_or_else(|| space().into());
@@ -195,6 +205,16 @@ fn text_lines<'a>(
         Some(align) => column.width(Fill).align_x(align).into(),
         None => column.into(),
     }
+}
+
+/// The lines of the runs, split at breaks, each with the source offset after
+/// the break before it (None for the first).
+fn lines_from(inlines: &[Inline]) -> impl Iterator<Item = (Option<usize>, &[Inline])> {
+    let starts = inlines.iter().filter_map(|i| match i {
+        Inline::Break { source } => Some(source.end),
+        _ => None,
+    });
+    std::iter::once(None).chain(starts.map(Some)).zip(inlines.split(|i| matches!(i, Inline::Break { .. })))
 }
 
 /// One line of text runs.
@@ -374,4 +394,25 @@ pub(super) fn run_font(style: Style, base: TextBase) -> (f32, Font) {
     }
     let size = if style.sub || style.sup { base.size * 0.75 } else { base.size };
     (size, font)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::{Document, content};
+
+    #[test]
+    fn a_line_after_a_break_starts_where_the_break_ends() {
+        // An empty line has no text to hit: a press there goes to where it starts.
+        for (source, starts) in [
+            ("apple<br>", vec![None, Some(9)]),
+            ("a<br><br>b", vec![None, Some(5), Some(9)]),
+            ("- apple<br>\n", vec![None, Some(11)]),
+        ] {
+            let doc = Document::parse(source);
+            let (inlines, _) = content::inlines_and_elements(&doc, doc.block_events(0));
+            let got: Vec<Option<usize>> = lines_from(&inlines).map(|(start, _)| start).collect();
+            assert_eq!(got, starts, "{source}");
+        }
+    }
 }

@@ -226,10 +226,10 @@ fn line_syntax_waits_for_enter() {
     assert!(page.pending().is_some());
 
     // A setext underline.
-    let (mut app, _f, _, _) = app_with_page("Title\n");
+    let (mut app, _f, _, _) = app_with_page("Title\nx\n");
     let id = open_with_f1(&mut app);
-    click_after(&mut app, id, "Title");
-    editor(&mut app, id, EditorMsg::Bind(Bind::ShiftEnter));
+    click_after(&mut app, id, "x");
+    editor(&mut app, id, EditorMsg::Bind(Bind::Backspace));
     type_keys(&mut app, id, "==");
     assert_eq!(shown(&app, id), "Title\n==");
 }
@@ -253,19 +253,50 @@ fn shift_enter_at_the_end_of_a_paragraph() {
     let id = open_with_f1(&mut app);
     click_after(&mut app, id, "one");
     editor(&mut app, id, EditorMsg::Bind(Bind::ShiftEnter));
-    // The cursor on a new line of the paragraph.
+    // The cursor on a new line of the paragraph, after the tag.
     assert!(app.editors[&id].page.pending().is_none());
-    assert_eq!(shown(&app, id), "one\n");
+    assert_eq!(shown(&app, id), "one<br>\n");
     type_keys(&mut app, id, "two");
-    assert_eq!(page_text(&app, id), "one\ntwo\n\nnext\n");
+    assert_eq!(page_text(&app, id), "one<br>two\n\nnext\n");
     assert_eq!(shown(&app, id), "one\ntwo");
-    // In a quote too.
-    let (mut app, _f, _, _) = app_with_page("> one\n");
+    // In a quote and a list item too.
+    for (page, expected) in [("> one\n", "> one<br>two\n"), ("- one\n", "- one<br>two\n")] {
+        let (mut app, _f, _, _) = app_with_page(page);
+        let id = open_with_f1(&mut app);
+        click_after(&mut app, id, "one");
+        editor(&mut app, id, EditorMsg::Bind(Bind::ShiftEnter));
+        type_keys(&mut app, id, "two");
+        assert_eq!(page_text(&app, id), expected);
+    }
+}
+
+#[test]
+fn a_br_tag_is_deleted_as_a_whole_from_beside_it() {
+    // Backspace right after Shift+Enter takes the break back.
+    let (mut app, _f, _, _) = app_with_page("onetwo\n");
     let id = open_with_f1(&mut app);
     click_after(&mut app, id, "one");
     editor(&mut app, id, EditorMsg::Bind(Bind::ShiftEnter));
-    type_keys(&mut app, id, "two");
-    assert_eq!(page_text(&app, id), "> one\n> two\n");
+    editor(&mut app, id, EditorMsg::Bind(Bind::Backspace));
+    assert_eq!(page_text(&app, id), "onetwo\n");
+    assert_eq!(app.editors[&id].page.sel().head, 3);
+    // Delete before it, also at the end of a list item.
+    for (page, expected) in [("one<br>two\n", "onetwo\n"), ("- one<br />\n- x\n", "- one\n- x\n")] {
+        let (mut app, _f, _, _) = app_with_page(page);
+        let id = open_with_f1(&mut app);
+        click_after(&mut app, id, "one");
+        editor(&mut app, id, EditorMsg::Bind(Bind::Delete));
+        assert_eq!(page_text(&app, id), expected);
+    }
+    // Inside the tag one character goes.
+    let (mut app, _f, _, _) = app_with_page("one<br>two\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "one");
+    for _ in 0..3 {
+        editor(&mut app, id, EditorMsg::Bind(Bind::Right));
+    }
+    editor(&mut app, id, EditorMsg::Bind(Bind::Backspace));
+    assert_eq!(page_text(&app, id), "one<b>two\n");
 }
 
 #[test]

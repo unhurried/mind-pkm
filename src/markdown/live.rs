@@ -60,6 +60,8 @@ pub enum Look {
     /// Markdown shown at the cursor.
     Marker,
     Break,
+    /// The line break shown after a `<br>` at the cursor; no source of its own.
+    Wrap,
     Object(Object),
     /// The rendered image or formula after its source at the cursor; it takes
     /// no place in the text.
@@ -286,6 +288,9 @@ impl Display {
                     };
                     if is_revealed(e) {
                         d.push(&text[source.clone()], source.clone(), true, Look::Marker, e);
+                        if matches!(inline, Inline::Break { .. }) {
+                            d.push("\n", source.end..source.end, false, Look::Wrap, None);
+                        }
                         if let Some(o @ (Object::Image { .. } | Object::Math { .. })) = object {
                             d.preview(source, o);
                         }
@@ -439,8 +444,13 @@ impl Display {
     }
 
     /// The source offset of a shown offset: right after the source of the
-    /// character before it (the content's start for offset 0).
+    /// character before it (the content's start for offset 0). At the end of
+    /// the line of a `<br>` at the cursor it is before the tag, as after the
+    /// tag is on the next line.
     pub fn to_source(&self, d: usize) -> usize {
+        if let Some((tag, _)) = self.shown_tags().find(|(_, wrap)| wrap.shown.start == d) {
+            return tag.source.start;
+        }
         if d == 0 {
             return self.text_units().next().map_or(self.content.start, |u| u.source.start);
         }
@@ -454,7 +464,7 @@ impl Display {
 
     /// The shown offset of a source offset (a hidden one: where the next unit starts).
     pub fn to_shown(&self, s: usize) -> usize {
-        for u in self.text_units() {
+        for u in self.text_units().filter(|u| u.look != Look::Wrap) {
             if s <= u.source.start {
                 return u.shown.start;
             }
@@ -488,7 +498,11 @@ impl Display {
 
     /// The source offset one character to the left of `s`, None at the start.
     pub fn left(&self, s: usize) -> Option<usize> {
-        let d = self.to_shown(s);
+        let mut d = self.to_shown(s);
+        // The break after a tag is no character to step over.
+        if let Some((_, wrap)) = self.shown_tags().find(|(_, wrap)| wrap.shown.end == d) {
+            d = wrap.shown.start;
+        }
         let prev = self.text[..d].grapheme_indices(true).next_back()?.0;
         Some(self.source_at(prev))
     }
@@ -548,6 +562,20 @@ impl Display {
         super::format::word_at(&self.text, d)
     }
 
+    /// The `<br>` tags shown at the cursor, each with the break after it.
+    fn shown_tags(&self) -> impl Iterator<Item = (&Unit, &Unit)> {
+        self.units.windows(2).filter(|w| w[1].look == Look::Wrap).map(|w| (&w[0], &w[1]))
+    }
+
+    /// The shown range of the `<br>` tag right before (`forward`: after) the
+    /// source offset `s`.
+    pub fn tag_beside(&self, s: usize, forward: bool) -> Option<Range<usize>> {
+        self.shown_tags()
+            .map(|(tag, _)| tag)
+            .find(|tag| if forward { tag.source.start == s } else { tag.source.end == s })
+            .map(|tag| tag.shown.clone())
+    }
+
     /// The previous / next character's shown range, for Backspace / Delete.
     pub fn grapheme_before(&self, d: usize) -> Option<Range<usize>> {
         let (i, _) = self.text[..d].grapheme_indices(true).next_back()?;
@@ -562,7 +590,8 @@ impl Display {
     /// The source ranges deleting the shown range `shown` removes: the
     /// sources of its units; Markdown between them when its element lies
     /// inside or loses all of its content (then the whole element goes);
-    /// block syntax between them.
+    /// block syntax between them. A deletion inside a `<br>` tag shown at the
+    /// cursor edits its source.
     pub fn deletion(&self, shown: Range<usize>) -> Vec<Range<usize>> {
         let mut parts: Vec<Range<usize>> = Vec::new();
         for u in self.text_units() {
@@ -593,7 +622,9 @@ impl Display {
             let touched = |r: &Range<usize>| deleted.iter().any(|d| d.start < r.end && r.start < d.end);
             let mut grew = false;
             for (e, range) in self.elements.iter().enumerate() {
-                if covered(range) || !touched(range) {
+                let inside_tag = self.shown_tags().any(|(tag, _)| tag.source == *range)
+                    && deleted.iter().all(|d| range.start <= d.start && d.end <= range.end);
+                if covered(range) || !touched(range) || inside_tag {
                     continue;
                 }
                 let mut content = self
@@ -800,10 +831,37 @@ mod tests {
     }
 
     #[test]
+    fn a_br_tag_at_the_cursor_breaks_the_line() {
+        for source in ["one<br>‸two", "one‸<br>two", "one<b‸r>two"] {
+            assert_eq!(shown_text(source), "one<br>\ntwo", "{source}");
+        }
+        assert_eq!(shown_text("one<BR />‸two"), "one<BR />\ntwo");
+        assert_eq!(shown_text("on‸e<br>two"), "one\ntwo");
+        assert_eq!(shown_text("one<br>‸"), "one<br>\n");
+        // Only the tag at the cursor is shown.
+        assert_eq!(shown_text("a<br><br>‸b"), "a\n<br>\nb");
+    }
+
+    #[test]
+    fn offsets_around_the_break_after_a_br_tag() {
+        let (d, _, _) = shown("one<br>‸two");
+        // The tag's end is on the second line, its start on the first.
+        assert_eq!((d.to_shown(3), d.to_shown(7), d.to_shown(8)), (3, 8, 9));
+        assert_eq!(d.to_source(8), 7);
+        // The end of the tag's line: before the tag, so the cursor stays on it.
+        assert_eq!(d.to_source(7), 3);
+        assert_eq!(d.left(7), Some(6));
+        assert_eq!(d.right(6), Some(7));
+        assert_eq!(d.right(7), Some(8));
+        assert_eq!(d.left(8), Some(7));
+    }
+
+    #[test]
     fn table_cells() {
         let d = Display::for_cell("**done** to<br>day", 18);
         assert_eq!(d.text, "done to\nday");
         assert_eq!(d.to_source(d.text.len()), 18);
+        assert_eq!(Display::for_cell("a<br>b", 5).text, "a<br>\nb");
         let d = Display::for_cell("**do‸ne** x".replace('‸', "").as_str(), 4);
         assert_eq!(d.text, "**done** x");
         // Block syntax is text in a cell; escaped pipes are pipes.

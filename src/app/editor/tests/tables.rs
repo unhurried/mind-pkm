@@ -257,6 +257,19 @@ fn typing_in_cells() {
 }
 
 #[test]
+fn a_line_break_in_a_cell() {
+    let (mut app, _f, _, _) = app_with_page("|ab|b|\n|-|-|\n|1|2|\n");
+    let id = open_with_f1(&mut app);
+    click_after(&mut app, id, "a");
+    editor(&mut app, id, EditorMsg::Bind(Bind::ShiftEnter));
+    assert_eq!(rows(&app, id)[0][0], "a<br>b");
+    let shown = |app: &App| app.editors[&id].page.active().and_then(|a| a.live()).unwrap().display.text.clone();
+    assert_eq!(shown(&app), "a<br>\nb");
+    editor(&mut app, id, EditorMsg::Bind(Bind::Backspace));
+    assert_eq!(rows(&app, id)[0][0], "ab");
+}
+
+#[test]
 fn arrows_cross_cell_edges_with_a_caret() {
     use crate::markdown::edit::Sel;
 
