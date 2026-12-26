@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.54.0](https://github.com/unhurried/mind-pkm/compare/v0.53.0...v0.54.0) (2026-12-26)
+
+### Features
+
+* feat(tasks): show each task on one line, separated by lines, with room beside the scroll bar ([b43248d](https://github.com/unhurried/mind-pkm/commit/b43248d))
+
 ## [0.53.0](https://github.com/unhurried/mind-pkm/compare/v0.52.1...v0.53.0) (2026-12-25)
 
 ### Features
