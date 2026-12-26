@@ -6,6 +6,7 @@ use crate::app::arrow_cursor::hand_cursor;
 use crate::app::command::Command;
 use crate::app::ctrl_wheel::ctrl_wheel;
 use crate::app::keyed_column::keyed_column;
+use crate::app::one_line::one_line;
 use crate::app::scroll_watch::scroll_watch;
 use crate::app::view::{
     BAR_BG, BAR_BORDER, LINK_COLOR, MAP_BG, MENU_OPEN_BG, MUTED, RED, SELECTED_BG, SELECTED_BORDER,
@@ -28,9 +29,10 @@ const CHECK_BOX_SIZE: f32 = 15.0;
 const DATE_WIDTH: f32 = 62.0;
 const COLUMN_SPACING: f32 = 8.0;
 /// The room above and below the content of a row.
-const ROW_PADDING_Y: f32 = 1.0;
-/// The line showing where dragged tasks go; its room is always there.
-const DROP_LINE_HEIGHT: f32 = 1.0;
+const ROW_PADDING_Y: f32 = 2.0;
+/// The lines above and below a row - between two tasks, and where dragged
+/// tasks go; their room is always there.
+const LINE_HEIGHT: f32 = 1.0;
 /// The names of pages at the end of a row are cut to this many columns (a
 /// wide character takes two), so that they stay on one line.
 const PAGE_COLUMNS: usize = 28;
@@ -100,16 +102,27 @@ fn with_full_name<'a>(
     if full == shown {
         return content.into();
     }
-    let tip = container(text(full.to_string()).size(SMALL_FONT_SIZE * zoom).shaping(Shaping::Advanced))
-        .padding([2.0 * zoom, 6.0 * zoom])
-        .style(|_| container::background(Color::WHITE).border(border::color(BAR_BORDER).width(1).rounded(3)));
-    tooltip(content, tip, tooltip::Position::Top).into()
+    tooltip(content, full_name_tip(full, zoom), tooltip::Position::Top).into()
 }
 
-/// A row below the task's text, where the line showing the drop place goes.
-fn drop_line<'a>(shown: bool, zoom: f32) -> Element<'a, MapMsg> {
-    let line = container(space()).width(Fill).height(DROP_LINE_HEIGHT * zoom);
-    if shown { line.style(|_| container::background(SELECTED_BORDER)).into() } else { line.into() }
+/// What shows `full` over a name or text that was cut.
+fn full_name_tip<'a>(full: &str, zoom: f32) -> Element<'a, MapMsg> {
+    let full =
+        text(full.to_string()).size(SMALL_FONT_SIZE * zoom).shaping(Shaping::Advanced).wrapping(Wrapping::WordOrGlyph);
+    container(full)
+        .padding([2.0 * zoom, 6.0 * zoom])
+        .style(|_| container::background(Color::WHITE).border(border::color(BAR_BORDER).width(1).rounded(3)))
+        .into()
+}
+
+/// The room above or below a row's content, with a line of `color` in it. It
+/// stays a pixel high when zoomed out, so that no line is lost.
+fn row_line<'a>(color: Option<Color>, zoom: f32) -> Element<'a, MapMsg> {
+    let line = container(space()).width(Fill).height((LINE_HEIGHT * zoom).max(1.0));
+    match color {
+        Some(color) => line.style(move |_| container::background(color)).into(),
+        None => line.into(),
+    }
 }
 
 impl App {
@@ -152,9 +165,11 @@ impl App {
                 continue;
             }
             let dated = section.tasks.iter().any(|t| t.due.is_some());
-            for task in &section.tasks {
+            for (index, task) in section.tasks.iter().enumerate() {
                 let nth = seen.entry(&task.id).or_default();
-                list = list.push(row_key((&task.id, *nth)), self.task_row(task, today, dated, zoom));
+                // A line separates it from the task above.
+                let row = self.task_row(task, today, dated, index > 0, zoom);
+                list = list.push(row_key((&task.id, *nth)), row);
                 *nth += 1;
             }
         }
@@ -165,7 +180,14 @@ impl App {
         if self.tasks.drag.as_ref().is_some_and(|d| !d.dragging) {
             list = list.on_move(|at| MapMsg::Tasks(TaskMsg::DragMove(at)));
         }
-        let list = scrollable(list).id(TASKS_SCROLL_ID).width(Fill).height(Fill);
+        // The scroll bar takes room of its own while it is shown, not the
+        // list's right margin.
+        let bar = scrollable::Scrollbar::default().spacing(0);
+        let list = scrollable(list)
+            .direction(scrollable::Direction::Vertical(bar))
+            .id(TASKS_SCROLL_ID)
+            .width(Fill)
+            .height(Fill);
         // Where the list is scrolled is only remembered: no part of it is
         // left out, so there is nothing to be told.
         let everywhere = (f32::NEG_INFINITY, f32::INFINITY);
@@ -175,15 +197,18 @@ impl App {
         ctrl_wheel(list, |delta, at| MapMsg::Tasks(TaskMsg::ZoomWheel(delta, at))).into()
     }
 
-    fn task_row<'a>(&'a self, task: &'a Task, today: NaiveDate, dated: bool, zoom: f32) -> Element<'a, MapMsg> {
+    fn task_row<'a>(
+        &'a self,
+        task: &'a Task,
+        today: NaiveDate,
+        dated: bool,
+        separated: bool,
+        zoom: f32,
+    ) -> Element<'a, MapMsg> {
         let message = |msg: fn(TaskId) -> TaskMsg| MapMsg::Tasks(msg(task.id.clone()));
         let place = self.tasks.place();
         let (selected, focused) = (place.selection.contains(&task.id), place.focus.as_ref() == Some(&task.id));
         let color = if task.checked { MUTED } else { Color::BLACK };
-        let line = |content: &'a str| {
-            text(content).size(TASK_FONT_SIZE * zoom).shaping(Shaping::Advanced).wrapping(Wrapping::WordOrGlyph)
-        };
-
         let on_check = message(TaskMsg::CheckClicked);
         let mut cells = row![checkbox(task.checked).size(CHECK_BOX_SIZE * zoom).on_toggle(move |_| on_check.clone())]
             .spacing(COLUMN_SPACING * zoom);
@@ -197,7 +222,10 @@ impl App {
             };
             cells = cells.push(date.width(DATE_WIDTH * zoom));
         }
-        cells = cells.push(column![line(&task.text).color(color)].width(Fill));
+        // Not while tasks are dragged: it would hide where they go.
+        let dragging = self.tasks.drag.as_ref().is_some_and(|d| d.dragging);
+        let tip = if dragging { space().into() } else { full_name_tip(&task.text, zoom) };
+        cells = cells.push(one_line(&task.text, TASK_FONT_SIZE * zoom, color, tip));
         let small = |content: &str| -> Element<'a, MapMsg> {
             let shown = cut(content);
             let label = text(shown.clone())
@@ -258,7 +286,9 @@ impl App {
             Some(MoveTo::After(n)) => (false, Some(n) == node),
             _ => (false, false),
         };
-        let mut area = mouse_area(column![drop_line(before, zoom), row, drop_line(after, zoom)])
+        let above = if before { Some(SELECTED_BORDER) } else { separated.then_some(BAR_BORDER) };
+        let below = after.then_some(SELECTED_BORDER);
+        let mut area = mouse_area(column![row_line(above, zoom), row, row_line(below, zoom)])
             .on_press(message(TaskMsg::Clicked))
             .on_double_click(message(TaskMsg::DoubleClicked))
             .on_right_press(message(TaskMsg::RightClicked));

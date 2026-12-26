@@ -16,11 +16,13 @@ use super::command::Command;
 use super::editor::{Bind, EditorCommand, EditorMsg};
 use super::profile::{self, Phase};
 use super::scroll_watch::Visible;
+use super::tasks::TaskMsg;
 use super::test_support::{headless_renderer, key_event, remove_in_temp, send, typing_event};
 use super::viewport::NEAR_MARGIN;
 use super::{App, MAP_SCROLL_ID, MapMsg, Message, WindowEvent};
 use crate::mindmap::NodeId;
 use crate::pkm::next_steps;
+use crate::pkm::tasks::Heading;
 use crate::pkm::testutil::Fixture;
 use iced::advanced::clipboard;
 use iced::advanced::renderer;
@@ -553,6 +555,39 @@ impl Operation for Shown {
             self.caret = Some(caret.0);
         }
     }
+}
+
+/// The Tasks view shows a task on one line, cut where it does not fit, and
+/// leaves the scroll bar room of its own while there is one.
+#[test]
+fn the_task_list_cuts_long_tasks_and_keeps_its_margin_beside_the_scroll_bar() {
+    let mut f = Fixture::new();
+    let root = f.map.root();
+    let long = "とても長いタスク ".repeat(60);
+    let items: String = (0..60).map(|i| format!("* step {i}\n")).collect();
+    f.write_page("P", &format!("# P\n\n### Next Steps\n\n* {long}\n{items}"));
+    f.add_page_node(root, "P");
+    let mut b = Bench::of(f, Vec::new(), "# Bench\n");
+    let main = b.app.main_window;
+    send(&mut b.app, MapMsg::Command(Command::ShowTasks));
+    let doc = b.app.doc.as_ref().unwrap();
+    let (generation, snapshot) = (doc.generation(), next_steps::snapshot(doc.map(), &b._fixture.doc_dir));
+    let update = Box::new(next_steps::compute(&snapshot, chrono::Local::now().date_naive()));
+    send(&mut b.app, MapMsg::PagesRead(generation, update));
+    b.rebuild();
+
+    let list = widget::Id::new("tasks");
+    let shown = b.shown(main);
+    let (bounds, content, _) = shown.scrollables[&list];
+    assert!(content.height > bounds.height, "{content:?} scrolls in {bounds:?}");
+    assert_eq!(bounds.width - content.width, 10.0, "the scroll bar has its own room");
+    let cut = shown.texts.iter().find(|t| t.starts_with("とても")).expect("the long task");
+    assert!(cut.ends_with('…'), "{cut}");
+
+    b.unmeasured(MapMsg::Tasks(TaskMsg::HeadingClicked(Heading::Others)));
+    let (bounds, content, _) = b.shown(main).scrollables[&list];
+    assert!(content.height <= bounds.height);
+    assert_eq!(content.width, bounds.width, "without a scroll bar the list takes the whole width");
 }
 
 /// The map builds widgets for the nodes near the part it shows, wherever it
