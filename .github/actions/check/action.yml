@@ -1,0 +1,23 @@
+name: Check
+description: Check the licenses, the release script and the Rust code
+runs:
+  using: composite
+  steps:
+    - name: Read toolchain
+      id: toolchain
+      shell: bash
+      run: |
+        channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+        if [ -z "$channel" ]; then echo 'no channel in rust-toolchain.toml' >&2; exit 1; fi
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ steps.toolchain.outputs.channel }}
+        components: clippy, rustfmt
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: lindera-cache
+        cache-directories: .cache/lindera
+    - name: Check
+      shell: bash
+      run: bash tools/check.sh

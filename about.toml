@@ -1,0 +1,6 @@
+# Licenses used by the Windows release and its embedded assets are reviewed separately.
+accepted = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "BSL-1.0", "CC0-1.0", "CDLA-Permissive-2.0", "Unlicense", "0BSD", "MIT-0"]
+targets = ["x86_64-pc-windows-msvc"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+workarounds = ["ring", "rustls", "unicode-ident"]

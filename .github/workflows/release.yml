@@ -1,0 +1,74 @@
+name: Release
+
+# Every commit on main is a stable version and every commit on beta a beta.
+# Both are checked, built, signed and released as they are.
+on:
+  push:
+    branches: [main, beta]
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check whether a release is needed
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/release.py check
+      - uses: ./.github/actions/check
+      - name: Build
+        if: steps.release.outputs.needed == 'true'
+        run: cargo build --release --locked
+      - name: Check PDF data in the executable
+        if: steps.release.outputs.needed == 'true'
+        run: python tools/check_pdf_binary.py target/release/mind-pkm.exe
+      - name: Sign
+        if: steps.release.outputs.needed == 'true'
+        shell: pwsh
+        env:
+          CODESIGN_PFX: ${{ secrets.CODESIGN_PFX }}
+          CODESIGN_PASSWORD: ${{ secrets.CODESIGN_PASSWORD }}
+        run: |
+          if (-not $env:CODESIGN_PFX) { throw 'CODESIGN_PFX is not set' }
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          try {
+            & $signtool.FullName sign /f $pfx /p $env:CODESIGN_PASSWORD /fd sha256 `
+              /tr http://timestamp.digicert.com /td sha256 /d 'Mind PKM' target/release/mind-pkm.exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed ($LASTEXITCODE)" }
+          } finally { Remove-Item $pfx }
+          $sig = Get-AuthenticodeSignature target/release/mind-pkm.exe
+          if (-not $sig.SignerCertificate) { throw 'the exe has no signature' }
+          Write-Output "Signed by $($sig.SignerCertificate.Subject) ($($sig.SignerCertificate.Thumbprint))"
+      - name: Package licenses and sources
+        if: steps.release.outputs.needed == 'true'
+        shell: bash
+        run: python .github/scripts/release.py package
+      - uses: actions/upload-artifact@v7
+        if: steps.release.outputs.needed == 'true'
+        with:
+          name: mind-pkm-windows-x64
+          path: |
+            target/release/third-party-sources.zip
+            target/release/mind-pkm.exe
+          retention-days: 3
+          if-no-files-found: error
+      - name: Publish the release
+        if: steps.release.outputs.needed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/release.py publish
