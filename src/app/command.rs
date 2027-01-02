@@ -527,10 +527,9 @@ impl App {
         let Some(snapshot) = self.pages_snapshot(&doc_dir) else { return Task::none() };
         let Some(doc) = &self.doc else { return Task::none() };
         let generation = doc.generation();
-        let today = Local::now().date_naive();
         self.search.updating = true;
         Task::batch([
-            Task::perform(blocking(move || next_steps::compute(&snapshot, today)), move |u| {
+            Task::perform(blocking(move || next_steps::compute(&snapshot)), move |u| {
                 MapMsg::NextStepsComputed(generation, Box::new(u)).into()
             }),
             Task::perform(blocking(move || crate::search::update_index(&doc_dir)), |r| MapMsg::IndexUpdated(r).into()),

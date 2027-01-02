@@ -16,6 +16,8 @@
 //! inserted files in `copy_paste`, the source mode in `source_mode`, and the
 //! page's file - saving, closing, changes on disk - with the dialogs'
 //! answers in `file`.
+//!
+//! Put a new handler with its topic, not here.
 
 mod address;
 mod assets;

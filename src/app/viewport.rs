@@ -1,4 +1,9 @@
 //! The visible part of the map: relayout, scrolling, panning, zooming.
+//!
+//! `MapViewport` is the zoom with the text sizes measured at it, the scroll
+//! position (followed after every event without a message; zooming and
+//! panning start from it), the one the nodes near the visible part are built
+//! for, and a pan.
 
 use super::scroll_watch::Visible;
 use super::search_panel::{MAX_HEIGHT, MIN_HEIGHT, ROW_HEIGHT};

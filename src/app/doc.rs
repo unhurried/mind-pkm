@@ -5,6 +5,24 @@
 //! for undo (`change`, `try_change`, `change_recorded_if`...), and the few
 //! changes that are not say why (`unfold_to_navigate`, `reveal`,
 //! `apply_refresh`, `set_new_node_text`).
+//!
+//! `change` records an edit for undo, `try_change` one that may fail
+//! (recorded only if it succeeds), `change_recorded_if` and
+//! `change_or_revert` one that may change nothing. Recording also marks the
+//! map as edited, which schedules the periodic refresh, and keeps the
+//! selection for Undo.
+//!
+//! The refresh applies its changes through `apply_refresh` to every map of
+//! the undo and redo history too, so Undo takes back only the user's changes.
+//! A step that also changed pages (`change_with_pages`) holds the `PageEdit`s
+//! to make when it is gone to: `App::undo_or_redo` makes them and puts the
+//! inverse of those that succeeded into the opposite step. A refresh computed
+//! before such a change is outdated (`page_edits`) and is computed again.
+//!
+//! Undo entries carry a serial number (`new_child` and `new_sibling` return
+//! it), by which `cancel_new_node` takes back a specific one. A selected node
+//! that is gone hands the selection to its nearest neighbour (`relayout`), so
+//! nothing needs to fall back to the root.
 
 use super::layout::{self, MapLayout};
 use super::view;

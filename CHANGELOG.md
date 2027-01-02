@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.61.0-beta.1 (2026-12-29)
+## 0.62.0-beta.1 (2027-01-02)
+
+### Features
+
+* feat(tasks): stop putting due items on the map and add a refresh command to the agent skill
+
+## 0.61.0 (2026-12-29)
 
 No changes to the application.
 

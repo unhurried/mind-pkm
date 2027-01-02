@@ -5,6 +5,8 @@
 //! below the text around it; `align` gives the IME a caret rectangle whose
 //! bottom puts the composed text's middle on the text's, and `ImeAligned`
 //! does that for a widget that reports its whole line (iced's text editor).
+//!
+//! Wrap a `text_editor` on a line taller than the default in `ime_aligned`.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::overlay;

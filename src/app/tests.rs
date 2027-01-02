@@ -1,5 +1,7 @@
 //! The application driven by its messages, without a window: what the user
 //! does (keys, commands, dialog answers) and what arrives from the background.
+//!
+//! Add a test here for a UI flow (`test_support`: `send`, key events).
 
 use super::command::Command;
 use super::dialog::Dialog;
@@ -88,7 +90,7 @@ fn a_new_sibling_cancelled_after_a_refresh_selects_the_node_it_was_added_after()
     f.write_page("Task", "### Next Steps\n* One\n");
     let page = f.add_page_node(root, "Task");
     f.add_child(page, "One");
-    let update = next_steps::compute(&next_steps::snapshot(&f.map, &f.doc_dir), chrono::Local::now().date_naive());
+    let update = next_steps::compute(&next_steps::snapshot(&f.map, &f.doc_dir));
     let mut app = app_with(f.map.clone());
     app.doc.as_mut().unwrap().select(vec![page]);
     press(&mut app, Named::Enter);
@@ -106,7 +108,7 @@ fn a_refresh_landing_while_a_new_node_is_named_is_kept() {
     f.write_page("Task", "### Next Steps\n* One\n");
     let page = f.add_page_node(root, "Task");
     f.add_child(page, "One");
-    let update = next_steps::compute(&next_steps::snapshot(&f.map, &f.doc_dir), chrono::Local::now().date_naive());
+    let update = next_steps::compute(&next_steps::snapshot(&f.map, &f.doc_dir));
     let mut app = app_with(f.map.clone());
     press(&mut app, Named::Tab);
     let generation = app.doc.as_ref().unwrap().generation();
@@ -186,7 +188,7 @@ fn a_refresh_takes_plain_copies_off_and_keeps_the_selection() {
     f.map.add_icon(a, "button_ok");
     let mut app = app_with(f.map.clone());
     app.doc.as_mut().unwrap().select(vec![a]);
-    let update = next_steps::compute(&next_steps::snapshot(map(&app), &f.doc_dir), chrono::Local::now().date_naive());
+    let update = next_steps::compute(&next_steps::snapshot(map(&app), &f.doc_dir));
     let generation = app.doc.as_ref().unwrap().generation();
     send(&mut app, MapMsg::NextStepsComputed(generation, Box::new(update)));
     assert_eq!(map(&app).child_texts(page), vec!["step A"]);
@@ -289,7 +291,7 @@ fn a_pkm_folder_moved_as_a_whole_keeps_working() {
     assert_eq!(pkm::doc_type(map(&app), plan, &doc_dir), Some(DocType::Page));
 
     // The Next Steps are read from the moved page.
-    let update = next_steps::compute(&next_steps::snapshot(map(&app), &doc_dir), chrono::Local::now().date_naive());
+    let update = next_steps::compute(&next_steps::snapshot(map(&app), &doc_dir));
     assert_eq!(update.pages[0].items[0].text, "One");
     let generation = app.doc.as_ref().unwrap().generation();
     send(&mut app, MapMsg::NextStepsComputed(generation, Box::new(update)));

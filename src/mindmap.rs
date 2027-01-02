@@ -4,6 +4,15 @@
 //! (styles, icons, rich content, attributes, hooks, ...) in their original
 //! order, so a map read and written back by this application stays a valid,
 //! unchanged Freeplane map apart from the edits actually made.
+//!
+//! Nodes live in an arena: a `NodeId` is an index and is never reused, not
+//! even after an undo (`Doc` pads a restored map with `reserve_ids`, so
+//! replace `Doc::map` only through `Doc`). Nodes and the ID index sit behind
+//! `Arc`s, so a copy (one per undo step) shares everything it does not
+//! change: mutate nodes only through `node_mut`.
+//!
+//! `MindMap::parse(..).to_xml()` must reproduce a Freeplane-written file byte
+//! for byte.
 
 use crate::paths;
 use crate::xml::{self, Element, XNode};

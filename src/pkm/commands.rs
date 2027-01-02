@@ -1,6 +1,9 @@
 //! The PKM commands (one per menu entry of the former Freeplane add-on),
 //! independent of the UI: an `Err` is the message to show the user, and the
 //! commands that ask something first are split into a check and an execution.
+//!
+//! Error messages are the add-on's, verbatim. A command that asks first is
+//! split like `delete_targets` / `delete_question` / `delete_execute`.
 
 use super::*;
 use crate::markdown::page::read_page;
@@ -784,8 +787,7 @@ mod tests {
         f.write_page("Task", "### Next Steps\n\n* 24/05/09 pay the bill\n");
         let n = f.add_page_node(root, "Task");
         let todo = f.todo;
-        let past_due = f.add_child(todo, PAST_DUE_NODE_NAME);
-        let item = f.add_page_node(past_due, "Task");
+        let item = f.add_page_node(todo, "Task");
         f.map.set_text(item, "24/05/09 pay the bill (Task)");
         rename(&mut f.map, n, DocType::Page, "Chores").unwrap();
         assert_eq!(f.map.text(item), "24/05/09 pay the bill (Chores)");

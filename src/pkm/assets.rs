@@ -1,6 +1,8 @@
 //! A page's assets folder as the editor's assets pane shows it: the tree of
 //! its files and folders, renaming and deleting them - never anything that is
 //! not strictly inside the document directory.
+//!
+//! Files are deleted through the remover the caller gives.
 
 use super::{ASSETS_SUFFIX, is_valid_directory_name};
 use crate::paths;

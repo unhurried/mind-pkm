@@ -1,5 +1,9 @@
 //! Path arithmetic and the conversion between file paths and the link URIs
 //! Freeplane stores in a node's `LINK` attribute.
+//!
+//! Links are relative to the map file and percent-encoded like `java.net.URI`
+//! (`file:/C:/...` for absolute ones). Paths are compared by `key`:
+//! normalized, and case-folded on Windows, like `java.io.File#equals`.
 
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};

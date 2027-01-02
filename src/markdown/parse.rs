@@ -11,6 +11,10 @@
 //! Text that no element covers (link reference definitions) becomes an
 //! `Other` block, so that every non-blank byte of the page outside container
 //! syntax belongs to exactly one block.
+//!
+//! Link destinations are read leniently, front matter counts at the start of
+//! a page only, and `parse_masked` leaves out one byte: a marker typed but
+//! not determined yet.
 
 mod display_math;
 mod reparse;

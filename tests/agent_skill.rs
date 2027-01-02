@@ -1,6 +1,9 @@
 //! The script of the agent skill (`assets/agent-skill/`), written to a
 //! document directory and run as an agent runs it. It has rules of the
 //! application in Python; here both work on the same documents and must agree.
+//!
+//! The script uses the standard library only. It changes the map as text,
+//! only where the new node goes, and reads the result back before writing.
 
 use chrono::{Days, Local, NaiveDate};
 use mind_pkm::mindmap::{MindMap, NodeId};
@@ -85,7 +88,7 @@ impl Documents {
     /// The tasks as the application lists them, written like the script does.
     fn tasks(&self, show_done: bool, today: NaiveDate) -> String {
         let mut map = MindMap::load(&self.path).unwrap();
-        let update = next_steps::compute(&next_steps::snapshot(&map, &self.doc_dir), today);
+        let update = next_steps::compute(&next_steps::snapshot(&map, &self.doc_dir));
         next_steps::apply(&mut map, &update);
         let pages = Some(update.pages.as_slice());
         let sections = tasks::task_list(&map, Some(&self.doc_dir), pages, &update.task_pages, show_done, today);
@@ -181,8 +184,12 @@ fn many_tasks(today: NaiveDate) -> Documents {
     d.map.add_child(todo, &format!("{later} by hand <&>"));
     let linked = d.map.add_child(todo, "linked");
     d.map.set_link(linked, Some("https://example.org"));
-    let stale = d.map.add_child(todo, "Past Due");
-    d.map.add_child(stale, "from an earlier day");
+    let past_due = d.map.add_child(todo, "Past Due");
+    d.map.add_child(past_due, "from an earlier day");
+    // Of an earlier version: copies alone.
+    let due_today = d.map.add_child(todo, "Due Today");
+    let copy = d.map.add_child(due_today, &format!("{now} gone (旅行 #1)"));
+    d.map.set_link_file(copy, &d.doc_dir.join("旅行 #1.md"));
     d.page(todo, "Only in ToDo", "---\nstatus: open\n---\n### Next Steps\n* its step\n");
     d.save();
     d
@@ -238,9 +245,9 @@ fn without_ids(map: &MindMap, known: &str) -> String {
 fn the_script_adds_a_task_as_the_application_does() {
     let today = Local::now().date_naive();
     let d = many_tasks(today);
-    // The refresh lists the due items on the map, as the application saves it.
+    // As the application saves it after a refresh.
     let mut map = MindMap::load(&d.path).unwrap();
-    let update = next_steps::compute(&next_steps::snapshot(&map, &d.doc_dir), today);
+    let update = next_steps::compute(&next_steps::snapshot(&map, &d.doc_dir));
     next_steps::apply(&mut map, &update);
     map.save(&d.path).unwrap();
     let known = std::fs::read_to_string(&d.path).unwrap();
@@ -249,7 +256,7 @@ fn the_script_adds_a_task_as_the_application_does() {
     let new = "26/12/25 電話 \"x\" <&> 😀";
     let item = |item: &str| PageItem { page: "旅行 #1".into(), item: item.into() };
     tasks::new_task(&mut map, "alone").unwrap();
-    // One already due is no longer listed there.
+    // One already due goes there like any other.
     tasks::add_to_todo(&mut map, &d.doc_dir, &[item(&due)]).unwrap();
     tasks::add_to_todo(&mut map, &d.doc_dir, &[item(new)]).unwrap();
 
@@ -260,14 +267,64 @@ fn the_script_adds_a_task_as_the_application_does() {
     assert_eq!(std::fs::read_to_string(&page).unwrap(), text);
     d.output(&["add-todo", new, "--page", "旅行 #1", "--item"]);
     assert_eq!(without_ids(&MindMap::load(&d.path).unwrap(), &known), without_ids(&map, &known));
-    // Every line that was there is there as it was, but for the one of the due item.
+    // Every line that was there is there as it was.
     let after = std::fs::read_to_string(&d.path).unwrap();
     let gone: Vec<&str> = known.lines().filter(|l| !after.lines().any(|a| a == *l)).collect();
-    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(gone, Vec::<&str>::new());
     // The page has it as its first step, with its line endings and mark.
     let expected = text.replacen("\r\n* ", &format!("\r\n* {new}\r\n* "), 1);
     assert_eq!(std::fs::read_to_string(&page).unwrap(), expected);
     assert!(d.error(&["add-todo", new, "--page", "旅行 #1", "--item"]).contains("already"));
+}
+
+/// The nodes of ToDo with what is below them, as (depth, text, link).
+fn todo_tree(map: &MindMap) -> Vec<(usize, String, Option<String>)> {
+    let todo = map.find_child_by_text(map.root(), "ToDo").unwrap();
+    let below = map.preorder(todo).into_iter().skip(1);
+    below
+        .map(|n| (map.ancestors(n).take_while(|&a| a != todo).count(), map.text(n), map.link(n).map(str::to_string)))
+        .collect()
+}
+
+#[test]
+fn the_script_refreshes_todo_as_the_application_does() {
+    let mut d = many_tasks(Local::now().date_naive());
+    let (todo, dir) = (d.todo(), d.doc_dir.clone());
+    let trip = dir.join("旅行 #1.md");
+    let copy = |d: &mut Documents, parent: NodeId, text: &str| {
+        let node = d.map.add_child(parent, &format!("{text} (旅行 #1)"));
+        d.map.set_link_file(node, &trip);
+        node
+    };
+    // A stale item, and one that holds the only node of a task page.
+    copy(&mut d, todo, "gone");
+    let holder = copy(&mut d, todo, "gone too");
+    d.page(holder, "Only here", "---\nstatus: open\n---\n");
+    // A former collection with something of the user's.
+    let past_due = d.map.find_child_by_text(todo, "Past Due").unwrap();
+    let noted = copy(&mut d, past_due, "noted");
+    d.map.add_child(noted, "ask Bob");
+    copy(&mut d, past_due, "plain");
+    d.save();
+    let before = std::fs::read(&d.path).unwrap();
+
+    let removed = "\"removed\": [\"no longer there (Pack)\", \"plain (旅行 #1)\", \"Due Today\", \"gone (旅行 #1)\"]";
+    let expected = format!("{{\"changed\": true, {removed}}}");
+    assert_eq!(d.output(&["refresh", "--dry-run"]), expected);
+    assert_eq!(std::fs::read(&d.path).unwrap(), before);
+
+    let mut map = MindMap::load(&d.path).unwrap();
+    let update = next_steps::compute(&next_steps::snapshot(&map, &d.doc_dir));
+    next_steps::apply(&mut map, &update);
+    assert_eq!(d.output(&["refresh"]), expected);
+    assert_eq!(todo_tree(&MindMap::load(&d.path).unwrap()), todo_tree(&map));
+    // Only lines of what was removed are gone, and nothing is new.
+    let (before, after) = (String::from_utf8(before).unwrap(), std::fs::read_to_string(&d.path).unwrap());
+    assert!(after.lines().all(|l| before.lines().any(|b| b == l)));
+
+    let after = std::fs::read(&d.path).unwrap();
+    assert_eq!(d.output(&["refresh"]), "{\"changed\": false, \"removed\": []}");
+    assert_eq!(std::fs::read(&d.path).unwrap(), after);
 }
 
 #[test]

@@ -11,6 +11,8 @@
 //!
 //! Positions convert both ways; edits on the shown text become source edits
 //! that keep the markup of elements partly deleted.
+//!
+//! `undetermined` tells when a typed marker is not determined yet.
 
 use super::content::{self, Inline, Link, Style};
 use super::parse::{BlockKind, ContainerKind, Document, Events, inline_destination, matching_end, prefix_len};

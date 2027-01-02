@@ -1,5 +1,13 @@
 //! The document lifecycle: new, open, save, following the file when another
 //! application changes it, and the unsaved changes guard.
+//!
+//! `Doc` knows the `FileVersion` it last read or wrote and tells what is
+//! unsaved apart from what the refresh changed; `App::check_map_file` (focus,
+//! tick) and `App::save` compare it. `Doc::reload` gives the nodes of the
+//! file the `NodeId`s of the open map's nodes with the same Freeplane IDs
+//! (`MindMap::renumbered_like`), so ids held elsewhere stay valid, and drops
+//! the undo history. `recovery` keeps the copy of unsaved edits; whatever
+//! saves or discards edits removes it.
 
 use super::dialog::{Dialog, MapChanged};
 use super::doc::Doc;

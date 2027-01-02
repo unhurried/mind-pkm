@@ -6,6 +6,8 @@
 //! both: the page is written first (its open editors saved before and read
 //! again after), then the map is changed as one undo step that carries the
 //! changes of the pages, and the pages are read again in the background.
+//!
+//! A command works in the map, the tasks or both (`App::in_view`).
 
 mod view;
 
@@ -275,8 +277,9 @@ impl TaskView {
     /// The page the focused task belongs to, when the task is listed in
     /// Others (not in one of the sections of ToDo).
     fn page_for_new(&self) -> Option<String> {
-        let task = self.place().focus.as_ref().and_then(|id| self.task(id))?;
-        matches!(task.id, TaskId::Item(_) | TaskId::Page(_)).then(|| task.page.clone()).flatten()
+        let id = self.place().focus.as_ref()?;
+        let others = self.sections.iter().find(|s| s.heading == Heading::Others)?;
+        others.tasks.iter().find(|t| &t.id == id)?.page.clone()
     }
 
     /// The page of the one selected task that is an item of a page.
@@ -753,9 +756,8 @@ impl App {
         let Some(snapshot) = self.doc_dir(false).and_then(|d| self.pages_snapshot(&d)) else { return Task::none() };
         let Some(doc) = &self.doc else { return Task::none() };
         let generation = doc.generation();
-        let today = Local::now().date_naive();
         self.tasks.reading = true;
-        Task::perform(blocking(move || next_steps::compute(&snapshot, today)), move |update| {
+        Task::perform(blocking(move || next_steps::compute(&snapshot)), move |update| {
             MapMsg::PagesRead(generation, Box::new(update)).into()
         })
     }
@@ -1153,9 +1155,8 @@ impl App {
                 let replaced = PageChange::replace(&item.item, text);
                 match self.change_page(&item.page, |_| Ok(vec![replaced])) {
                     Ok(edit) => {
-                        let today = Local::now().date_naive();
                         self.change_map_with(vec![edit], |map, doc_dir| {
-                            tasks::reword_copies(map, doc_dir, &item, text, today);
+                            tasks::reword_copies(map, doc_dir, &item, text);
                         });
                     }
                     Err(e) => self.message(e),

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Search the documents of a Mind PKM document directory, list the tasks, and
-add one: a task page, or a line of Next Steps. Results are printed as JSON.
+"""Search the documents of a Mind PKM document directory, list the tasks, add
+one (a task page, or a line of Next Steps), and take what is over out of ToDo.
+Results are printed as JSON.
 
 This file is written by Mind PKM (PKM > Add / Update Claude Code Files) and replaced
 when the command is run again. It needs Python 3.9 or later and nothing else.
@@ -380,6 +381,90 @@ class Page:
         self.due = due if due_date(due) else None
 
 
+# --- ToDo --------------------------------------------------------------------
+
+
+def page_linked(pkm, file):
+    """The page a linked file is."""
+    name = os.path.basename(file)[:-3] if file and file.endswith(".md") else None
+    return name if name and key(file) == key(pkm.page_file(name)) else None
+
+
+class Reading:
+    """The pages of a map, each read once."""
+
+    def __init__(self, pkm):
+        self.pkm, self.pages = pkm, {}
+        self.linked = {id(n): f for n in pkm.root.walk() if (f := pkm.linked_file(n))}
+
+    def page_at(self, path):
+        if key(path) not in self.pages:
+            try:
+                self.pages[key(path)] = Page(read_page(path)) if inside(path, self.pkm.doc_dir) else None
+            except (OSError, UnicodeDecodeError):
+                self.pages[key(path)] = None
+        return self.pages[key(path)]
+
+    def is_page(self, node):
+        file, page = self.linked.get(id(node)), self.pkm.page_file(node.text)
+        return bool(file) and valid_name(node.text) and key(file) == key(page) and os.path.isfile(page)
+
+    def holds_last_of_task(self, node):
+        """Whether deleting the node would lose a task page: one in or below it
+        that has no node outside ToDo."""
+        todo = self.pkm.root.child(TODO)
+
+        def is_last(n):
+            if todo not in n.ancestors() or not self.is_page(n):
+                return False
+            others = (m for m in self.pkm.root.walk() if m.text == n.text and self.is_page(m))
+            page = self.page_at(self.pkm.page_file(n.text))
+            return all(todo in m.ancestors() for m in others) and bool(page) and page.is_task
+
+        return any(is_last(n) for n in node.walk())
+
+    def stale(self, node):
+        """A child of ToDo the refresh deletes: a copy whose item is gone."""
+        name = page_linked(self.pkm, self.pkm.link_file(node))
+        if not name or not inside(self.pkm.page_file(name), self.pkm.doc_dir):
+            return False
+        page = self.page_at(self.pkm.page_file(name))
+        if page and page.is_task and node.text == name:
+            return False
+        gone = not page or all(f"{i} ({name})" != node.text for i in page.items)
+        return gone and not self.holds_last_of_task(node)
+
+
+# Former versions collected the due items in these children of ToDo.
+def is_due_collection(node):
+    return node.text in (DUE_TODAY, PAST_DUE)
+
+
+def is_collected_copy(pkm, node):
+    """What they put there: a copy of an item with nothing below it."""
+    name = page_linked(pkm, pkm.link_file(node))
+    return bool(name) and not node.children and node.text.endswith(f" ({name})")
+
+
+def is_former_collection(pkm, node):
+    """One that holds nothing of the user's: the refresh removes it whole."""
+    return is_due_collection(node) and all(is_collected_copy(pkm, c) for c in node.children)
+
+
+def outdated_nodes(pkm):
+    """The nodes the refresh of the application takes out of ToDo."""
+    todo = pkm.root.child(TODO)
+    reading = Reading(pkm)
+    dropped = []
+    for node in todo.children if todo else []:
+        if reading.stale(node):
+            dropped.append(node)
+        elif is_due_collection(node):
+            copies = [c for c in node.children if is_collected_copy(pkm, c)]
+            dropped += [node] if len(copies) == len(node.children) else copies
+    return dropped
+
+
 # --- tasks -------------------------------------------------------------------
 
 
@@ -394,23 +479,10 @@ def dated_task(text, page):
 
 def list_tasks(pkm, show_done, today):
     """The sections of the Tasks view, with the pages as they are now."""
-    pages = {}
-
-    def page_at(path):
-        if key(path) not in pages:
-            try:
-                pages[key(path)] = Page(read_page(path)) if inside(path, pkm.doc_dir) else None
-            except (OSError, UnicodeDecodeError):
-                pages[key(path)] = None
-        return pages[key(path)]
-
+    reading = Reading(pkm)
+    page_at, is_page = reading.page_at, reading.is_page
     todo = pkm.root.child(TODO)
     below_todo = {id(n) for n in todo.walk()} - {id(todo)} if todo else set()
-    linked = {id(n): f for n in pkm.root.walk() if (f := pkm.linked_file(n))}
-
-    def is_page(node):
-        file, page = linked.get(id(node)), pkm.page_file(node.text)
-        return bool(file) and valid_name(node.text) and key(file) == key(page) and os.path.isfile(page)
 
     page_nodes = [n for n in pkm.root.walk() if is_page(n) and page_at(pkm.page_file(n.text))]
     page_ids = {id(n) for n in page_nodes}
@@ -448,13 +520,9 @@ def list_tasks(pkm, show_done, today):
         name, page, parent, _ = entry
         return task(name, page.due, name, page.status, parent)
 
-    def page_linked(file):
-        name = os.path.basename(file)[:-3] if file and file.endswith(".md") else None
-        return name if name and key(file) == key(pkm.page_file(name)) else None
-
     def origin(node):
         """The page and item a ToDo item is a copy of."""
-        name = page_linked(pkm.link_file(node))
+        name = page_linked(pkm, pkm.link_file(node))
         suffix = f" ({name})"
         return (name, node.text[: -len(suffix)]) if name and node.text.endswith(suffix) else None
 
@@ -462,21 +530,11 @@ def list_tasks(pkm, show_done, today):
         copied = origin(node)
         if copied:
             return dated_task(copied[1], copied[0])
-        name = page_linked(pkm.linked_file(node))
+        name = page_linked(pkm, pkm.linked_file(node))
         if name in by_name:
             _, page, parent, _ = by_name[name]
             return task(node.text, page.due, name, page.status, parent)
         return dated_task(node.text, name)
-
-    def stale(node):
-        """A copy whose item is gone from its page."""
-        name = page_linked(pkm.link_file(node))
-        if not name or not inside(pkm.page_file(name), pkm.doc_dir):
-            return False
-        page = page_at(pkm.page_file(name))
-        if page and page.is_task and node.text == name:
-            return False
-        return not page or all(f"{i} ({name})" != node.text for i in page.items)
 
     def due_pages(wanted):
         return [of_page(t) for t in task_pages if t[1].status == "open" and not t[3] and wanted(t[1].due)]
@@ -488,11 +546,11 @@ def list_tasks(pkm, show_done, today):
 
     sections, listed = [], set()
     if todo:
-        own = [n for n in todo.children if n.text not in (DUE_TODAY, PAST_DUE) and not stale(n)]
+        own = [n for n in todo.children if not is_former_collection(pkm, n) and not reading.stale(n)]
         texts = {(n.text, key(f)) for n in own if (f := pkm.link_file(n))}
         listed = {o for n in own if (o := origin(n))}
         due_today, past_due = [], []
-        for name in (n for n in names if n in shown_names):
+        for name in shown_names:
             for item in page_of[name].items:
                 due = due_date(item)
                 if due and due <= today and (f"{item} ({name})", key(pkm.page_file(name))) not in texts:
@@ -655,20 +713,15 @@ def add_item(open_map, text, page):
     for _ in range(MAX_ATTEMPTS):
         pkm = open_map()
         todo = todo_of(pkm)
-        added, link, dropped = text, None, []
+        added, link = text, None
         if page is not None:
             file = page_of(pkm.doc_dir, page)
             added, link = f"{text} ({page})", link_to(file, pkm.dir)
 
-            def copies(parent):
-                files = ((n, pkm.link_file(n)) for n in parent.children if n.text == added)
-                return [n for n, f in files if f and key(f) == key(file)]
-
-            if copies(todo):
+            files = (pkm.link_file(n) for n in todo.children if n.text == added)
+            if any(f and key(f) == key(file) for f in files):
                 raise Failure(f"ToDo has the task already: {added}")
-            # In ToDo itself it is no longer listed as due.
-            dropped = [n for c in todo.children if c.text in (DUE_TODAY, PAST_DUE) for n in copies(c)]
-        source = add_nodes(pkm, [(todo, True, [(added, link)])], dropped)
+        source = add_nodes(pkm, [(todo, True, [(added, link)])])
         if page is not None:
             # The page first: a ToDo item missing there is dropped by Mind PKM.
             add_next_step(file, page, text)
@@ -775,6 +828,19 @@ def add_task(open_map, doc_dir, text, page, on_todo, item):
     if not add_next_step(page_of(doc_dir, page), page, text):
         raise Failure(f"{page} has the task already: {text}")
     return {"added": text}
+
+
+# --- refresh -----------------------------------------------------------------
+
+
+def refresh(open_map, dry_run):
+    """Takes what is over out of ToDo; what was removed, as printed."""
+    for _ in range(MAX_ATTEMPTS):
+        pkm = open_map()
+        dropped = outdated_nodes(pkm)
+        if dry_run or not dropped or write_map(pkm, add_nodes(pkm, [], dropped)):
+            return {"changed": bool(dropped), "removed": [n.text for n in dropped]}
+    raise Failure(MAP_KEEPS_CHANGING)
 
 
 # --- search ------------------------------------------------------------------
@@ -896,7 +962,7 @@ def main():
     common.add_argument("--dir", default=own, help="the document directory (default: the one this skill is in)")
     on_map = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     on_map.add_argument("--map", help="the map (default: the .mm file in or next to the directory that names it)")
-    parser = argparse.ArgumentParser(description="Search, list and add tasks in a Mind PKM document directory.")
+    parser = argparse.ArgumentParser(description="Search a Mind PKM document directory, list and add its tasks, refresh ToDo.")
     commands = parser.add_subparsers(dest="command", required=True)
     find = commands.add_parser("search", parents=[common], allow_abbrev=False, help="files with every keyword")
     find.add_argument("keywords", nargs="+")
@@ -904,6 +970,8 @@ def main():
     find.add_argument("--limit", type=limit, default=20, help="1 to 1000 (default: 20)")
     listing = commands.add_parser("tasks", parents=[common, on_map], allow_abbrev=False, help="ToDo, due and other tasks")
     listing.add_argument("--done", action="store_true", help="with the finished task pages")
+    clearing = commands.add_parser("refresh", parents=[common, on_map], allow_abbrev=False, help="take what is over out of ToDo")
+    clearing.add_argument("--dry-run", action="store_true", help="only tell what would be removed")
     for command, about in (("add-task", "a new task: a task page"), ("add-todo", "add-task --todo")):
         adding = commands.add_parser(command, parents=[common, on_map], allow_abbrev=False, help=about)
         adding.add_argument("text")
@@ -926,6 +994,8 @@ def main():
         elif args.command == "tasks":
             sections = list_tasks(find_map(doc_dir, args.map), args.done, datetime.date.today())
             print(lines_of(f'{{"section": {dump(n)}, "tasks": {lines_of(map(dump, t))}}}' for n, t in sections))
+        elif args.command == "refresh":
+            print(dump(refresh(lambda: find_map(doc_dir, args.map), args.dry_run)))
         else:
             open_map = lambda: find_map(doc_dir, args.map)
             print(dump(add_task(open_map, doc_dir, args.text.strip(), args.page, args.todo, args.item)))

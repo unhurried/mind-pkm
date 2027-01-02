@@ -5,6 +5,9 @@
 //! The writer follows Freeplane's serialization for BMP characters. BMP-external
 //! characters are written as UTF-8 so the output is valid XML and is readable
 //! by Freeplane versions that cannot decode supplementary character references.
+//!
+//! The reader also recombines legacy surrogate-pair references; newlines in
+//! attributes are written as `&#xa;`.
 
 use quick_xml::Reader;
 use quick_xml::events::Event;

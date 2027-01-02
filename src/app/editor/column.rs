@@ -2,6 +2,9 @@
 //! region in place of the blocks it covers (a new paragraph before the block
 //! after it). For each entry: what it is, the containers around it, the
 //! source it covers, the gap above it and its key. The view lays this out.
+//!
+//! A block's key is its source, never an offset, which every edit above it
+//! changes.
 
 use super::page::Page;
 use crate::markdown::BlockKind;

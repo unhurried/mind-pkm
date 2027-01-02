@@ -93,7 +93,7 @@ impl Test {
     fn update(&self) -> (u64, Box<next_steps::Update>) {
         let snapshot = self.app.pages_snapshot(&self.f.doc_dir).unwrap();
         let generation = self.app.doc.as_ref().unwrap().generation();
-        (generation, Box::new(next_steps::compute(&snapshot, chrono::Local::now().date_naive())))
+        (generation, Box::new(next_steps::compute(&snapshot)))
     }
 
     /// The background reading of the pages comes back.
@@ -160,11 +160,10 @@ impl Test {
         self.app.doc.as_ref().unwrap().map()
     }
 
-    /// The children of ToDo, without its collections.
+    /// The children of ToDo.
     fn todo(&self) -> Vec<String> {
         let map = self.map();
-        let todo = map.find_child_by_text(map.root(), "ToDo").unwrap();
-        map.child_texts(todo).into_iter().filter(|t| t != "Due Today" && t != "Past Due").collect()
+        map.child_texts(map.find_child_by_text(map.root(), "ToDo").unwrap())
     }
 
     fn children_of(&self, page: &str) -> Vec<String> {
@@ -752,6 +751,14 @@ fn the_due_date_is_put_in_front_of_the_task() {
     t.ctrl("d");
     t.enter("");
     assert_eq!(t.text("Task"), "### Next Steps\n- pay the bill\n");
+}
+
+#[test]
+fn a_new_task_page_from_a_due_item_goes_to_todo() {
+    let page = format!("### Next Steps\n- {} pay the bill\n", day(-1));
+    let mut t = test_with(&[("Task", &page)], |_| ());
+    t.click("pay the bill");
+    assert_eq!(t.app.tasks.page_for_new(), None);
 }
 
 #[test]

@@ -1,4 +1,6 @@
 //! The page editor's commands, its menus and their keyboard shortcuts.
+//!
+//! The menu shortcuts are tested against the key bindings.
 
 use super::EditorMsg;
 use crate::app::ui::Menu;

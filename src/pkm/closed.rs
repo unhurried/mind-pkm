@@ -6,6 +6,10 @@
 //! What is below is over with it, but for open task pages that are not archived
 //! themselves. A node named `archive` is the folder of former versions, which
 //! keeps everything below it out of sight until it is converted.
+//!
+//! The map's filter counts all of these, the task lists only archiving. The
+//! page states are read off the UI thread with the refresh, and by
+//! `App::read_states` for the map without changing it.
 
 use super::taskpage::{self, Status};
 use super::{front, linked_file, page_name_of};

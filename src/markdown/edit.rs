@@ -6,6 +6,11 @@
 //! The cursor is in the *active region*: the source the editor shows, which is
 //! a block (or a few, while text is pasted or typed). A new empty paragraph
 //! has no source until something is typed into it; it is `Pending`.
+//!
+//! `nested` applies a rule to a block inside quotes or list items: on the
+//! container's lines without their prefixes, putting them back. `CodeBody` is
+//! a code block's code the same way, without its fences, and the source of a
+//! math or HTML block.
 
 use super::parse::{
     BlockKind, ContainerKind, Document, ListItem, code_indent_len, looks_like_yaml_mapping, prefix_len,

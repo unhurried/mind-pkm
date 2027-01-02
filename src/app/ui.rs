@@ -1,6 +1,9 @@
 //! What the map window and the editor windows draw alike: the menu bar with
 //! its menus, dialogs, and the zoom steps. Each window passes its own look
 //! (`MenuStyle`, `DialogStyle`) and messages.
+//!
+//! The entries of a right-click menu (`context_menu`) are taken from the menu
+//! bar's items.
 
 use super::view::APP_FONT;
 use iced::advanced::text::{Paragraph as _, Shaping, Wrapping};

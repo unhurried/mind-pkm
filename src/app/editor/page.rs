@@ -9,6 +9,14 @@
 //! spliced back the same way. Rules that change more (Enter, joining blocks,
 //! formatting) return a new text and selection, after which the region is
 //! derived anew.
+//!
+//! An undetermined marker is left out of the parse until the element is
+//! determined.
+//!
+//! `Page::apply` (the editing rules) and leaving a block typed in tidy the
+//! blank lines of lists (`lists::tidy`), mapping offsets through its `Shift`;
+//! `set_text`, for find and replace and the source mode, is a plain
+//! replacement.
 
 use crate::markdown::blanks::{self, BlankLine};
 use crate::markdown::edit::{self, CodeBody, Edited, Pending, Sel};

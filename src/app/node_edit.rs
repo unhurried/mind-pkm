@@ -2,6 +2,13 @@
 //! node and Edit Node Text. The node being edited shows a text box in place of
 //! its text (`view::node_view`) and the layout is made with the text typed so
 //! far (`Doc::relayout`'s `Draft`).
+//!
+//! `NodeEdit` holds the node and its `text_editor::Content`; the node is
+//! shown even if the filter hides it. Enter or a click elsewhere confirm
+//! (`MapMsg::confirms_node_edit`), Esc cancels, and the map's keys do not act
+//! meanwhile.
+//!
+//! While a node is edited, only that node is measured again.
 
 use super::doc::Draft;
 use super::{App, MapMsg, Message};

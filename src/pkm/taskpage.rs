@@ -11,6 +11,15 @@
 //! A page is made a task when it is created (or by Make Task) and never made
 //! an ordinary page again; the page is the original of its state, the map
 //! only holds its node.
+//!
+//! The nodes of a task page, which link it and are named like it, are how the
+//! Tasks view finds it (the `task_pages` of `next_steps::compute`). It always
+//! has one outside ToDo, below a page node or `root > Tasks`; a node in ToDo
+//! is only a reference. Opening a task page in an editor runs `open_journal`
+//! before the page is read (`App::try_open_in_editor`); a failure there is
+//! only logged.
+//!
+//! A page converted or made leaves its file when that is undone.
 
 use super::steps::PageChange;
 use super::{DATE_FORMAT, due_date_of, front};

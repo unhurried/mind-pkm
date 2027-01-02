@@ -6,6 +6,10 @@
 //! it is in the file, every line with its own ending, and says what it did
 //! ([`PageChange`]), so that it can be taken back - also in a page edited
 //! elsewhere meanwhile.
+//!
+//! A change decodes nothing but UTF-8 and adds no byte-order mark, unlike
+//! `markdown::page::write_page`. The inverse of a `PageChange` finds its
+//! place by the neighbouring items.
 
 use super::front;
 use crate::markdown::page::{self, strip_bom};

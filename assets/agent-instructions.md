@@ -20,18 +20,19 @@ This file is written by Mind PKM (PKM > Add / Update Claude Code Files) and repl
 
 ## Searching and tasks
 
-The skill `mind-pkm` in `.claude/skills/mind-pkm/` has a script that searches the pages and attachments, lists the tasks and adds one. Prefer it to working these out from the map by hand; its `SKILL.md` tells more:
+The skill `mind-pkm` in `.claude/skills/mind-pkm/` has a script that searches the pages and attachments, lists the tasks, adds one and refreshes ToDo. Prefer it to working these out from the map by hand; its `SKILL.md` tells more:
 
 ```
 python3 .claude/skills/mind-pkm/scripts/mind_pkm.py search KEYWORD...
 python3 .claude/skills/mind-pkm/scripts/mind_pkm.py tasks
 python3 .claude/skills/mind-pkm/scripts/mind_pkm.py add-task "TEXT" [--page "PAGE"] [--todo] [--item]
+python3 .claude/skills/mind-pkm/scripts/mind_pkm.py refresh [--dry-run]
 ```
 
 ## The map
 
 - The map is a Freeplane XML file. A **page node** has the text `<name>` and links `<name>.md`; a **directory node** links `<name>/`. Links are relative to the map file. The map hides what is over by default: see Archiving.
-- `root > ToDo` holds the task list. Mind PKM refreshes parts of it (F12, and every few minutes), so do not rebuild it by hand. The Next Steps items of pages are not on the map.
+- `root > ToDo` holds the task list. Mind PKM drops the items that are over from it (F12, and every few minutes); the skill's `refresh` does the same. The Next Steps items of pages are not on the map, and neither are lists of what is due.
 - `root > Tasks` holds the task pages that belong to no page.
 - Renaming, moving or deleting a page: update its node's text and `LINK`, and the ToDo items that link it: `<task> (<page>)`, or `<name>` for a task page. Deleting a page that has child nodes or hand-made ToDo items: ask first.
 - Edit the `.mm` file directly only when needed, and change only the nodes concerned: keep its encoding, line endings, attribute order, links and every other node. Write non-ASCII characters as `&#x…;`; give a new node an unused `ID_` + digits id and `CREATED` / `MODIFIED` as epoch milliseconds. Make a backup first, then parse the file as XML and check the parents, order and links of what you changed.
@@ -41,7 +42,7 @@ python3 .claude/skills/mind-pkm/scripts/mind_pkm.py add-task "TEXT" [--page "PAG
 
 - UTF-8, usually with a BOM, CRLF or LF as the page already has it. **Keep each file's BOM, line endings and every line you do not mean to change**; never reformat a page or normalize its writing.
 - An ordinary page is written as `## Contents`, then the page's own `###` chapters; a page that keeps a log has `## Journal` with a `### yy/MM/dd` chapter per day, in the order the page already uses. Headings start at `##`: the file name is the title.
-- A page may have a `### Next Steps` chapter under Contents, which holds its open tasks as `*` items. An item starting with `yy/MM/dd` (for example `26/10/15 renew the card`) is due that day, and Mind PKM lists it under ToDo > Due Today / Past Due. A task removed from Next Steps disappears from ToDo at the next sync.
+- A page may have a `### Next Steps` chapter under Contents, which holds its open tasks as `*` items. An item starting with `yy/MM/dd` (for example `26/10/15 renew the card`) is due that day, and Mind PKM lists it in Due Today / Past Due of its Tasks view. A ToDo node `<item> (<page>)` is a copy of an item: when you reword the item, reword the node too; after you remove the item, run the skill's `refresh`.
 - A page with `status` in front matter at its top is a **task page**: see Task pages.
 - Links: `[title](https://…)` for the web, `[name](<page>.assets/<file>)` for an attachment, with `/` in new links.
 

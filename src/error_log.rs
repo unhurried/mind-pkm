@@ -1,6 +1,13 @@
 //! The error log: crashes and failures to start or run, appended to
 //! `mind-pkm-error.log` next to the executable (the application has no console
 //! window to print them to).
+//!
+//! The log goes to the temp folder if the executable's is not writable, and
+//! is rotated to `.old` past 1 MiB. `install` sets the panic hook and is
+//! called first in `main`; `write` is also for a failed start and a failed
+//! index update. It never fails or shows anything itself, and in tests writes
+//! nowhere unless `redirect` points the thread's log at a temp dir. Only
+//! application failures belong there, not dialog or status bar messages.
 
 use std::backtrace::Backtrace;
 use std::io::{self, Write};

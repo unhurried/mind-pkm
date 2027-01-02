@@ -1,6 +1,6 @@
 ---
 name: mind-pkm
-description: Search the notes and attachments of this Mind PKM document directory, list its tasks (ToDo, due today, past due, Next Steps of every page), and add a task (a task page by default). Use for finding a note or what was written about something, for questions about tasks, todos and due dates, and for "add a task" or "add this to my ToDo".
+description: Search the notes and attachments of this Mind PKM document directory, list its tasks (ToDo, due today, past due, Next Steps of every page), add a task (a task page by default), and refresh ToDo on the map. Use for finding a note or what was written about something, for questions about tasks, todos and due dates, for "add a task" or "add this to my ToDo", and after removing or completing a Next Steps item.
 ---
 
 # Mind PKM
@@ -13,6 +13,7 @@ Written by Mind PKM (PKM > Add / Update Claude Code Files) and replaced when the
 python3 .claude/skills/mind-pkm/scripts/mind_pkm.py search KEYWORD...
 python3 .claude/skills/mind-pkm/scripts/mind_pkm.py tasks
 python3 .claude/skills/mind-pkm/scripts/mind_pkm.py add-task "TEXT" --page "PAGE"
+python3 .claude/skills/mind-pkm/scripts/mind_pkm.py refresh
 ```
 
 Results are JSON on standard output. An error is a message on standard error with exit code 1 (2: wrong arguments).
@@ -50,5 +51,19 @@ python3 .claude/skills/mind-pkm/scripts/mind_pkm.py add-task "TEXT" [--page "PAG
 - The result of a task page is `{"added": name, "page": "name.md"}`. Write what else is known about the task into that page, between the front matter and `## Journal`. An existing page is never overwritten: choose another title.
 - Add only what the user asked for. Everything else in the map and the pages stays as it is.
 - Mind PKM shows the task by itself when it has the map open. If the user has unsaved changes there, it asks which version to keep: tell them to save first or to choose Reload.
+
+## refresh
+
+```bash
+python3 .claude/skills/mind-pkm/scripts/mind_pkm.py refresh [--dry-run]
+```
+
+Takes what is over out of `root > ToDo`, as Mind PKM does itself: the items `<task> (<page>)` whose task the page no longer lists, and the `Due Today` / `Past Due` nodes former versions made. Due tasks are not kept on the map: `tasks` reads them from the pages.
+
+- Run it after you removed or completed a Next Steps item, and when asked to update or tidy up ToDo.
+- Reword the ToDo node of an item before running it (`.claude/rules/mind-pkm.md`), or the item leaves ToDo.
+- The result is `{"changed": true, "removed": [...]}`: tell the user what was removed. `--dry-run` only tells.
+
+## Changing tasks
 
 To complete, reword or move a task, follow `.claude/rules/mind-pkm.md` (a task page is completed in its front matter), or leave it to the user in Mind PKM.

@@ -24,8 +24,7 @@ impl App {
         let Some(snapshot) = self.doc_dir(false).and_then(|d| self.pages_snapshot(&d)) else { return Task::none() };
         let Some(doc) = &self.doc else { return Task::none() };
         let generation = doc.generation();
-        let today = Local::now().date_naive();
-        Task::perform(blocking(move || next_steps::compute(&snapshot, today)), move |update| {
+        Task::perform(blocking(move || next_steps::compute(&snapshot)), move |update| {
             MapMsg::StatesRead(generation, Box::new(update)).into()
         })
     }

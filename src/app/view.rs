@@ -1,4 +1,10 @@
 //! Rendering: the menu bar, the mind map, the search panel, dialogs.
+//!
+//! The menus are in `MENUS`. Widgets are built only for the nodes near the
+//! visible part of the map (`App::near_view`: the view as last told or
+//! scrolled to, with a margin; `scroll_watch` tells the map where it is when
+//! the visible part comes within half the margin of the edge of those). The
+//! edges are drawn whole on one canvas.
 
 use super::command::{Command, TaskCommand};
 use super::dialog::{Dialog, MapChanged};

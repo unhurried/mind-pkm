@@ -3,6 +3,9 @@
 //! prefixes of where it goes, what is copied loses those of the containers
 //! it is only a part of, and replacing or deleting whole blocks leaves the
 //! containers around them as they should be.
+//!
+//! Anything that moves such text goes through here, also pasted block
+//! elements becoming blocks of their own.
 
 use super::edit::{Edited, MarkerKind, Sel, container_prefix, line_marker, line_range, region_at};
 use super::parse::{BlockKind, ContainerKind, Document, prefix_len};

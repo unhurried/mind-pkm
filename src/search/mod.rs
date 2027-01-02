@@ -6,6 +6,11 @@
 //! records the schema version on its first line, then one
 //! "<mtime>\t<relative path>" line per indexed file. That file is what makes
 //! [`update_index`] incremental.
+//!
+//! The first update builds the cache from the documents and preserves the
+//! indexes already in the document directory. Bump `INDEX_SCHEMA_VERSION`
+//! whenever the analyzer or the fields change incompatibly; the tests in
+//! `analyzer.rs` pin the tokenization.
 
 pub mod analyzer;
 pub mod extract;

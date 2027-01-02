@@ -11,6 +11,10 @@
 //! ```
 //!
 //! Also here: tests of what makes the windows rebuild (pointer moves must not).
+//!
+//! The harness moves the map's scrollable where the application scrolled it
+//! and sends `EditorMsg::Measure` while the page has blocks to measure; it
+//! runs no other task.
 
 use super::command::Command;
 use super::editor::{Bind, EditorCommand, EditorMsg};
@@ -458,8 +462,7 @@ fn perf_task_view() {
     send(&mut b.app, MapMsg::Command(Command::ShowTasks));
     let doc = b.app.doc.as_ref().unwrap();
     let (generation, snapshot) = (doc.generation(), next_steps::snapshot(doc.map(), &b._fixture.doc_dir));
-    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
-    let update = Box::new(next_steps::compute(&snapshot, today));
+    let update = Box::new(next_steps::compute(&snapshot));
     let items: usize = update.pages.iter().map(|p| p.items.len()).sum();
     send(&mut b.app, MapMsg::PagesRead(generation, update));
     b.rebuild();
@@ -572,7 +575,7 @@ fn the_task_list_cuts_long_tasks_and_keeps_its_margin_beside_the_scroll_bar() {
     send(&mut b.app, MapMsg::Command(Command::ShowTasks));
     let doc = b.app.doc.as_ref().unwrap();
     let (generation, snapshot) = (doc.generation(), next_steps::snapshot(doc.map(), &b._fixture.doc_dir));
-    let update = Box::new(next_steps::compute(&snapshot, chrono::Local::now().date_naive()));
+    let update = Box::new(next_steps::compute(&snapshot));
     send(&mut b.app, MapMsg::PagesRead(generation, update));
     b.rebuild();
 

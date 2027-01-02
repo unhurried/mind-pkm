@@ -11,7 +11,7 @@ It reads and writes the same files as the add-on: your Freeplane `.mm` map and t
 - **Page Editor**: A built-in Markdown editor in the style of Typora - the page rendered block by block and edited in that form, with the Markdown of only the inline element at the cursor shown; tables, images, math, Mermaid diagrams, HTML/PDF export - see [Page Editor](#page-editor) below
 - **Full-Text Document Search**: Indexed keyword search across your Markdown, PDF and Office document files, with Japanese morphological analysis - see [Full-Text Document Search](#full-text-document-search) below
 - **Mind Map Search and Filtering**: Filter mind map nodes by conditions
-- **Task Management**: Collect the tasks written in Markdown files; ToDo items whose task has been removed from its page are dropped automatically; Next Steps items starting with a `yy/MM/dd` due date of today or earlier are collected under ToDo > Due Today / Past Due unless already in ToDo. A view of their own lists the tasks to complete, reword, date and order them - see [Tasks View](#tasks-view) below
+- **Task Management**: Collect the tasks written in Markdown files; ToDo items whose task has been removed from its page are dropped automatically. A view of their own lists the tasks, those due by a `yy/MM/dd` date first after ToDo, to complete, reword, date and order them - see [Tasks View](#tasks-view) below
 
 ## Installation
 
@@ -113,7 +113,7 @@ The PKM menu holds the commands of the former add-on, with the same function key
 - **New Directory**: creates `<docDir>/<text>/`, links the node to it and opens it.
 - **Delete**: deletes the selected nodes, after one confirmation listing them all, and moves the files of page and directory nodes to the Recycle Bin (where they can be restored from); any other node is deleted without touching files. A page or directory whose files can't be moved there keeps its node. It never touches the document directory itself or anything outside it. Open editors of deleted pages are saved first and close.
 - **Delete without Confirmation**: Delete, but without the confirmation (hold Ctrl with F11 or Delete).
-- **Update Next Steps and Search Index**: reads the list items under each page's `### Next Steps` heading (they are listed in the [Tasks view](#tasks-view), not on the map: the first refresh of a map takes off the copies former versions put below page nodes, but for those with anything below them or set on them), drops the ToDo items whose task is gone from their page, fills ToDo > Due Today / Past Due, and updates the search index. This also runs automatically every few minutes while the map is being changed.
+- **Update Next Steps and Search Index**: reads the list items under each page's `### Next Steps` heading (they are listed in the [Tasks view](#tasks-view), not on the map: the first refresh of a map takes off the copies former versions put below page nodes, but for those with anything below them or set on them), drops the ToDo items whose task is gone from their page, removes the ToDo > Due Today / Past Due nodes former versions made (what was added to them by hand stays), and updates the search index. This also runs automatically every few minutes while the map is being changed.
 - **Add Assets**: creates the page's `.assets` directory and links it from the top of the page (an open editor of the page is saved first and shows the link afterwards).
 - **Find Unlinked**: lists the pages, directories and orphaned `.assets` directories of the document directory that no node links, under `root > unlinked`. `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` are left out.
 - **Add / Update Claude Code Files**: writes Mind PKM's standard files for Claude Code into the document directory: the rules file `.claude/rules/mind-pkm.md` (the layout of the directory, the page format, how the map links pages, directories and tasks, and the rules for editing without breaking them) and the skill `mind-pkm` (see [AI Agents](#ai-agents)). Your `CLAUDE.md` and `AGENTS.md` are never written: Claude Code reads the rules file beside them. Missing files are written at once; different ones are replaced after a question (changes made to them are lost). A `CLAUDE.md` that an earlier version wrote is moved to the Recycle Bin after a question. It works in the Tasks view too.
@@ -129,7 +129,7 @@ With several nodes selected, Open, Delete and Add to ToDo act on all of them (De
 The tabs at the right end of the menu bar (or View → Map / Tasks, or Ctrl+T) switch the window between the map and the tasks. Saving, undo, the search panel and the dialogs are the same in both; the view last shown comes back on the next start. A task is either an item under a page's `### Next Steps` heading, or a [task page](#task-pages). They are in one list of four sections, each with its number of tasks and folded or unfolded with a click on its heading:
 
 - **ToDo**: the other children of `root > ToDo`, in the order of the map, which you change with Move.
-- **Due Today**, **Past Due**: what `root > ToDo > Due Today` and `root > ToDo > Past Due` hold; open task pages that are due join them.
+- **Due Today**, **Past Due**: the Next Steps items dated today, or before today, that are not in ToDo, and the open task pages due then; Past Due lists the newest date first. They are read from the pages, not kept on the map.
 - **Others**: the items under the `### Next Steps` heading of every page on the map that is not archived, and the open task pages, that are in none of the sections above: pages in the order of the map, each with its items and then the task pages whose node is below its node, and task pages below no page last. Show Done Tasks lists the finished task pages too.
 
 A task is listed once. A row shows the due date, the text and, at the right end, the name of the page (cut with an ellipsis when it is long; the pointer resting on it shows it whole), but not the child nodes of its node or the notes of its item. Ctrl+wheel, Ctrl++, Ctrl+- and Ctrl+0 (View → Zoom In / Zoom Out / Reset Zoom) zoom the list; its zoom is its own, apart from the map's, and comes back on the next start.
@@ -307,11 +307,13 @@ PKM → Add / Update Claude Code Files prepares the document directory for Claud
 python3 .claude/skills/mind-pkm/scripts/mind_pkm.py search KEYWORD... [--scope pages|attachments|all] [--limit N]
 python3 .claude/skills/mind-pkm/scripts/mind_pkm.py tasks [--done]
 python3 .claude/skills/mind-pkm/scripts/mind_pkm.py add-task TEXT [--page NAME] [--todo] [--item]
+python3 .claude/skills/mind-pkm/scripts/mind_pkm.py refresh [--dry-run]
 ```
 
 - **search** lists the files holding every keyword in their text or name, with the matching lines. Unlike the application's search it finds keywords only as they are written, and PDF files only by name.
 - **tasks** lists the sections of the [Tasks view](#tasks-view), with the pages as they are. It writes nothing.
 - **add-task** adds a new task as a task page: its node goes below the node of `--page`, and with `--todo` to the top of `root > ToDo` too; without `--page` it goes below `root > Tasks` and to the top of ToDo. `--item` adds a one-line task instead, at the top of that page's Next Steps (with `--todo` also in ToDo), or without `--page` in ToDo alone. `add-todo` is `add-task --todo`. An open Mind PKM shows the change within seconds.
+- **refresh** does on the map what Update Next Steps does to ToDo: it drops the items whose task is gone from their page and the former Due Today / Past Due nodes, and says what it removed. `--dry-run` writes nothing.
 
 The script works on the directory it is in, and on the map in or next to it that names it (`--map FILE` names another one). It prints JSON. The commands `search`, `tasks` and `add-todo` of `mind-pkm.exe` 0.51 are gone.
 

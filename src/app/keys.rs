@@ -1,4 +1,7 @@
 //! Keyboard input: the shortcuts and arrow key navigation.
+//!
+//! `command_for_key` holds the key bindings, and `task_command_for_key` those
+//! while the tasks are shown.
 
 use super::command::{Command, TaskCommand};
 use super::search_panel::{PanelFocus, SearchMsg};
